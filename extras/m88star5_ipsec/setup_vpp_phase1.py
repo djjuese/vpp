@@ -248,7 +248,7 @@ def deploy_host(host_name, algo_name, qps, workers, num_vfs, num_flows, async_mo
     conf_text = gen_startup_conf(host_name, qps, workers, num_vfs, cli_path)
 
     remote_script = f"""set -e
-pkill -x vpp 2>/dev/null || true
+pkill -9 -x vpp_main 2>/dev/null || true
 sleep 1
 mkdir -p /run/vpp
 cat > {cli_path} << 'EOF_CLI'

@@ -200,6 +200,7 @@ cryptodev_frame_linked_algs_enqueue_internal (vlib_main_t *vm, cryptodev_cache_r
 	    {
 	      if (PREDICT_FALSE (cryptodev_session_create (vm, ctx, 0, md->icv_len) < 0))
 		goto error_exit;
+	      key_sess = cryptodev_session_get (key, vm->numa_node, sess_op_type);
 	    }
 	  else if (ad->alg_type == VNET_CRYPTO_ALG_T_AUTH &&
 		   PREDICT_FALSE (rte_cryptodev_sym_session_opaque_data_get (key_sess) !=
@@ -210,8 +211,6 @@ cryptodev_frame_linked_algs_enqueue_internal (vlib_main_t *vm, cryptodev_cache_r
 		goto error_exit;
 	      key_sess = cryptodev_session_get (key, vm->numa_node, sess_op_type);
 	    }
-	  else
-	    key_sess = cryptodev_session_get (key, vm->numa_node, sess_op_type);
 	  sess = key_sess;
 	}
 
