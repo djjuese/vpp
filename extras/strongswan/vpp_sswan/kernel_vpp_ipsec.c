@@ -142,6 +142,31 @@ struct private_kernel_vpp_ipsec_t
   bool use_async_crypto;
 
   /**
+   * Whether to pipeline SA/SPD VPP API writes asynchronously (non-blocking)
+   */
+  bool use_async_api;
+
+  /**
+   * Hash table mapping sa_id (uintptr_t) => sa_t* for O(1) async stat_index update
+   */
+  hashtable_t *sas_by_id;
+  mutex_t *sa_stat_lock;
+
+  /**
+   * Cached WAN address -> VPP interface name to avoid repeated kernel lookups
+   */
+  host_t *cached_if_addr;
+  char *cached_if_name;
+
+  /**
+   * Pre-resolved VPP binary API message IDs
+   */
+  uint16_t msg_id_sad_add_del;
+  uint16_t msg_id_sad_add_del_reply;
+  uint16_t msg_id_spd_entry_add_del;
+  uint16_t msg_id_spd_entry_add_del_reply;
+
+  /**
    * Connections to VPP Stats
    */
   stat_client_main_t *sm;
@@ -816,7 +841,7 @@ bypass_all (bool add, uint32_t spd_id, uint32_t sa_id, uint32_t priority)
   mp->is_add = add;
   mp->entry.sa_id = ntohl (sa_id);
   mp->entry.spd_id = ntohl (spd_id);
-  mp->entry.priority = ntohl (priority - POLICY_PRIORITY_PASS);
+  mp->entry.priority = ntohl (priority - 10);
   mp->entry.is_outbound = 0;
   mp->entry.policy = ntohl (IPSEC_API_SPD_ACTION_BYPASS);
   memset (mp->entry.local_address_stop.un.ip6, 0xFF, 16);
@@ -842,6 +867,7 @@ bypass_all (bool add, uint32_t spd_id, uint32_t sa_id, uint32_t priority)
       free (out);
       out = NULL;
     }
+  mp->entry.priority = ntohl (priority - POLICY_PRIORITY_PASS);
   mp->entry.is_outbound = 1;
   if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
     {
@@ -861,6 +887,7 @@ bypass_all (bool add, uint32_t spd_id, uint32_t sa_id, uint32_t priority)
       free (out);
       out = NULL;
     }
+  mp->entry.priority = ntohl (priority - 10);
   mp->entry.is_outbound = 0;
   mp->entry.protocol = IP_API_PROTO_AH;
   if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
@@ -881,6 +908,7 @@ bypass_all (bool add, uint32_t spd_id, uint32_t sa_id, uint32_t priority)
       free (out);
       out = NULL;
     }
+  mp->entry.priority = ntohl (priority - POLICY_PRIORITY_PASS);
   mp->entry.is_outbound = 1;
   if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
     {
@@ -924,7 +952,7 @@ bypass_port (bool add, uint32_t spd_id, uint32_t sa_id, uint16_t port,
   mp->is_add = add;
   mp->entry.sa_id = ntohl (sa_id);
   mp->entry.spd_id = ntohl (spd_id);
-  mp->entry.priority = ntohl (priority - POLICY_PRIORITY_PASS);
+  mp->entry.priority = ntohl (priority - 10);
   mp->entry.policy = ntohl (IPSEC_API_SPD_ACTION_BYPASS);
   memset (mp->entry.local_address_stop.un.ip6, 0xFF, 16);
   memset (mp->entry.remote_address_stop.un.ip6, 0xFF, 16);
@@ -951,6 +979,7 @@ bypass_port (bool add, uint32_t spd_id, uint32_t sa_id, uint16_t port,
       free (out);
       out = NULL;
     }
+  mp->entry.priority = ntohl (priority - POLICY_PRIORITY_PASS);
   mp->entry.is_outbound = 1;
   if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
     {
@@ -1012,6 +1041,52 @@ manage_bypass (bool add, uint32_t spd_id, uint32_t sa_id, uint32_t priority)
 }
 
 /**
+ * Async VPP API reply handler: records stat_index for pipelined SA additions
+ * and logs any non-zero error codes without blocking charon worker threads.
+ */
+static void
+vpp_async_reply_cb (char *data, int data_len, void *ctx)
+{
+  private_kernel_vpp_ipsec_t *this = (private_kernel_vpp_ipsec_t *) ctx;
+  u16 id;
+
+  if (!this || !data || data_len < (int) sizeof (u16))
+    return;
+
+  id = ntohs (*((u16 *) data));
+  if (id == this->msg_id_sad_add_del_reply &&
+      data_len >= (int) sizeof (vl_api_ipsec_sad_entry_add_del_reply_t))
+    {
+      vl_api_ipsec_sad_entry_add_del_reply_t *rmp = (void *) data;
+      uint32_t sad_id = rmp->context & 0x7fffffffu;
+      if (rmp->retval)
+	{
+	  DBG1 (DBG_KNL, "async SA op (sad_id=%u) failed rv:%d", sad_id,
+		ntohl (rmp->retval));
+	}
+      else if (sad_id)
+	{
+	  sa_t *sa;
+	  this->sa_stat_lock->lock (this->sa_stat_lock);
+	  sa = this->sas_by_id->get (this->sas_by_id,
+				     (void *) (uintptr_t) sad_id);
+	  if (sa)
+	    sa->stat_index = ntohl (rmp->stat_index);
+	  this->sa_stat_lock->unlock (this->sa_stat_lock);
+	}
+    }
+  else if (id == this->msg_id_spd_entry_add_del_reply &&
+	   data_len >= (int) sizeof (vl_api_ipsec_spd_entry_add_del_reply_t))
+    {
+      vl_api_ipsec_spd_entry_add_del_reply_t *rmp = (void *) data;
+      if (rmp->retval)
+	{
+	  DBG2 (DBG_KNL, "async SPD op returned rv:%d", ntohl (rmp->retval));
+	}
+    }
+}
+
+/**
  * Add or remove a policy
  */
 static status_t
@@ -1030,41 +1105,60 @@ manage_policy (private_kernel_vpp_ipsec_t *this, bool add,
   vl_api_ipsec_spd_entry_add_del_t *mp = NULL;
   vl_api_ipsec_spd_entry_add_del_reply_t *rmp = NULL;
   bool n_spd = false; /* is a new SPD? */
-  vl_api_ipsec_spd_dump_t *mp_dump = NULL;
-  vl_api_ipsec_spd_details_t *rmp_dump = NULL, *tmp = NULL;
+  bool delete_spd = false;
+  bool locked = false;
+
+  if (id->dir == POLICY_FWD)
+    {
+      DBG2 (DBG_KNL, "policy FWD interface");
+      return SUCCESS;
+    }
+
+  addr = id->dir == POLICY_IN ? data->dst : data->src;
+  this->mutex->lock (this->mutex);
+  if (this->cached_if_addr && this->cached_if_name &&
+      this->cached_if_addr->ip_equals (this->cached_if_addr, addr))
+    {
+      interface = strdup (this->cached_if_name);
+    }
+  this->mutex->unlock (this->mutex);
+
+  if (!interface)
+    {
+      for (int i = 0; i < N_RETRY_GET_IF; i++)
+	{
+	  if (!charon->kernel->get_interface (charon->kernel, addr,
+					      &interface))
+	    {
+	      DBG1 (DBG_KNL, "policy no interface %H", addr);
+	      free (interface);
+	      interface = NULL;
+	      sleep (1);
+	    }
+	  if (interface)
+	    {
+	      this->mutex->lock (this->mutex);
+	      if (this->cached_if_addr)
+		this->cached_if_addr->destroy (this->cached_if_addr);
+	      free (this->cached_if_name);
+	      this->cached_if_addr = addr->clone (addr);
+	      this->cached_if_name = strdup (interface);
+	      this->mutex->unlock (this->mutex);
+	      break;
+	    }
+	}
+    }
+  if (!interface)
+    return FAILED;
 
   mp = vl_msg_api_alloc (sizeof (*mp));
   memset (mp, 0, sizeof (*mp));
 
+  auto_priority = calculate_priority (data->prio, id->src_ts, id->dst_ts);
+  priority = data->manual_prio ? data->manual_prio : auto_priority;
+
   this->mutex->lock (this->mutex);
-  if (id->dir == POLICY_FWD)
-    {
-      DBG1 (DBG_KNL, "policy FWD interface");
-      rv = SUCCESS;
-      goto error;
-    }
-  addr = id->dir == POLICY_IN ? data->dst : data->src;
-  for (int i = 0; i < N_RETRY_GET_IF; i++)
-    {
-      if (!charon->kernel->get_interface (charon->kernel, addr, &interface))
-	{
-	  DBG1 (DBG_KNL, "policy no interface %H", addr);
-	  free (interface);
-	  interface = NULL;
-	  sleep (1);
-	}
-
-      if (interface)
-	{
-	  DBG1 (DBG_KNL, "policy have interface %H", addr);
-	  break;
-	}
-    }
-  if (!interface)
-    goto error;
-
-  DBG2 (DBG_KNL, "manage policy [%s] interface [%s]", add ? "ADD" : "DEL",
-	interface);
+  locked = true;
 
   spd = this->spds->get (this->spds, interface);
   if (!spd)
@@ -1101,38 +1195,16 @@ manage_policy (private_kernel_vpp_ipsec_t *this, bool add,
       n_spd = true;
     }
 
-  auto_priority = calculate_priority (data->prio, id->src_ts, id->dst_ts);
-  priority = data->manual_prio ? data->manual_prio : auto_priority;
-
-  u16 msg_id =
-    vl_msg_api_get_msg_index ((u8 *) "ipsec_spd_entry_add_del_338b7411");
-  mp->_vl_msg_id = htons (msg_id);
-  mp->is_add = add;
-  mp->entry.spd_id = htonl (spd->spd_id);
-  mp->entry.priority = htonl (priority - POLICY_PRIORITY_DEFAULT);
-  mp->entry.is_outbound = id->dir == POLICY_OUT;
-  switch (data->type)
-    {
-    case POLICY_IPSEC:
-      mp->entry.policy = htonl (IPSEC_API_SPD_ACTION_PROTECT);
-      break;
-    case POLICY_PASS:
-      mp->entry.policy = htonl (IPSEC_API_SPD_ACTION_BYPASS);
-      break;
-    case POLICY_DROP:
-      mp->entry.policy = htonl (IPSEC_API_SPD_ACTION_DISCARD);
-      break;
-    }
+  spd_id = spd->spd_id;
   if ((data->type == POLICY_IPSEC) && data->sa)
     {
-      kernel_ipsec_sa_id_t id = {
+      kernel_ipsec_sa_id_t sa_key = {
 	.src = data->src,
 	.dst = data->dst,
 	.proto = data->sa->esp.use ? IPPROTO_ESP : IPPROTO_AH,
 	.spi = data->sa->esp.use ? data->sa->esp.spi : data->sa->ah.spi,
       };
-      sa_t *sa = NULL;
-      sa = this->sas->get (this->sas, &id);
+      sa_t *sa = this->sas->get (this->sas, &sa_key);
       if (!sa)
 	{
 	  DBG1 (DBG_KNL, "SA ID not found");
@@ -1149,6 +1221,41 @@ manage_policy (private_kernel_vpp_ipsec_t *this, bool add,
 	}
     }
 
+  if (add)
+    {
+      ref_get (&spd->policy_num);
+    }
+  else
+    {
+      if (ref_put (&spd->policy_num))
+	delete_spd = true;
+    }
+
+  /* Release global mutex BEFORE issuing VPP API IPC so all charon threads run
+   * in parallel (unless tearing down the very last policy/SPD). */
+  if (!delete_spd)
+    {
+      this->mutex->unlock (this->mutex);
+      locked = false;
+    }
+
+  mp->_vl_msg_id = htons (this->msg_id_spd_entry_add_del);
+  mp->is_add = add;
+  mp->entry.spd_id = htonl (spd_id);
+  mp->entry.priority = htonl (priority - POLICY_PRIORITY_DEFAULT);
+  mp->entry.is_outbound = id->dir == POLICY_OUT;
+  switch (data->type)
+    {
+    case POLICY_IPSEC:
+      mp->entry.policy = htonl (IPSEC_API_SPD_ACTION_PROTECT);
+      break;
+    case POLICY_PASS:
+      mp->entry.policy = htonl (IPSEC_API_SPD_ACTION_BYPASS);
+      break;
+    case POLICY_DROP:
+      mp->entry.policy = htonl (IPSEC_API_SPD_ACTION_DISCARD);
+      break;
+    }
   mp->entry.sa_id = htonl (sad_id);
 
   bool is_ipv6 = false;
@@ -1213,59 +1320,54 @@ manage_policy (private_kernel_vpp_ipsec_t *this, bool add,
   mp->entry.remote_port_start = htons (id->dst_ts->get_from_port (id->dst_ts));
   mp->entry.remote_port_stop = htons (id->dst_ts->get_to_port (id->dst_ts));
 
-  /* Avoid O(N) ipsec_spd_dump on every policy add/del: each SA uses a unique
-   * monotonic sad_id, and VPP ipsec_spd_entry_add_del safely handles add/del
-   * directly (eliminating the main-thread dump+control_ping bottleneck). */
-  (void) mp_dump;
-  (void) rmp_dump;
-  (void) tmp;
-
-  if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
+  if (this->use_async_api && !delete_spd)
     {
-      DBG1 (DBG_KNL, "vac %s SPD entry failed", add ? "adding" : "removing");
-      goto error;
-    }
-  rmp = (void *) out;
-  if (rmp->retval && add)
-    {
-      DBG1 (DBG_KNL, "%s SPD entry failed rv:%d", add ? "add" : "remove",
-	    ntohl (rmp->retval));
-      goto error;
-    }
-
-  if (add)
-    {
-      ref_get (&spd->policy_num);
+      if (vac->send_async (vac, (char *) mp, sizeof (*mp), 0))
+	{
+	  DBG1 (DBG_KNL, "vac async %s SPD entry failed",
+		add ? "adding" : "removing");
+	  goto error;
+	}
     }
   else
     {
-      if (ref_put (&spd->policy_num))
+      if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
 	{
-	  DBG1 (
-	    DBG_KNL,
+	  DBG1 (DBG_KNL, "vac %s SPD entry failed",
+		add ? "adding" : "removing");
+	  goto error;
+	}
+      rmp = (void *) out;
+      if (rmp->retval && add)
+	{
+	  DBG1 (DBG_KNL, "%s SPD entry failed rv:%d", add ? "add" : "remove",
+		ntohl (rmp->retval));
+	  goto error;
+	}
+    }
+
+  if (delete_spd)
+    {
+      DBG1 (DBG_KNL,
 	    "policy_num's ref is 0, delete spd_id %d sw_if_index %d sad_id %x",
 	    spd->spd_id, spd->sw_if_index, sad_id);
-	  interface_add_del_spd (FALSE, spd->spd_id, spd->sw_if_index);
-	  manage_bypass (FALSE, spd->spd_id, sad_id, priority);
-	  spd_add_del (FALSE, spd->spd_id);
-	  this->spds->remove (this->spds, interface);
-	  if (spd->if_name)
-	    {
-	      free (spd->if_name);
-	      spd->if_name = NULL;
-	    }
-	  if (spd)
-	    {
-	      free (spd);
-	      spd = NULL;
-	    }
-	}
+      interface_add_del_spd (FALSE, spd->spd_id, spd->sw_if_index);
+      manage_bypass (FALSE, spd->spd_id, sad_id, priority);
+      spd_add_del (FALSE, spd->spd_id);
+      this->spds->remove (this->spds, interface);
+      free (spd->if_name);
+      free (spd);
     }
 
   if (this->install_routes && id->dir == POLICY_OUT && !mp->entry.protocol)
     {
       if (data->type == POLICY_IPSEC && data->sa->mode != MODE_TRANSPORT)
 	{
+	  if (!locked)
+	    {
+	      this->mutex->lock (this->mutex);
+	      locked = true;
+	    }
 	  manage_route (this, add, id->dst_ts, data->src, data->dst);
 	}
     }
@@ -1273,8 +1375,6 @@ manage_policy (private_kernel_vpp_ipsec_t *this, bool add,
 error:
   if (out != NULL)
     free (out);
-  if (mp_dump != NULL)
-    vl_msg_api_free (mp_dump);
   if (mp != NULL)
     vl_msg_api_free (mp);
   if (src != NULL)
@@ -1283,7 +1383,8 @@ error:
     dst->destroy (dst);
   if (interface != NULL)
     free (interface);
-  this->mutex->unlock (this->mutex);
+  if (locked)
+    this->mutex->unlock (this->mutex);
   return rv;
 }
 
@@ -1442,13 +1543,9 @@ METHOD (kernel_ipsec_t, add_sa, status_t, private_kernel_vpp_ipsec_t *this,
 	4; /* See how enc_size is calculated at keymat_v2.derive_child_keys */
       key_len = key_len - SALT_SIZE;
     }
-  natt_port = lib->settings->get_int (
-    lib->settings, "%s.plugins.socket-default.natt", IKEV2_NATT_PORT, lib->ns);
   mp = vl_msg_api_alloc (sizeof (*mp));
   memset (mp, 0, sizeof (*mp));
-  u16 msg_id =
-    vl_msg_api_get_msg_index ((u8 *) "ipsec_sad_entry_add_del_ab64b5c6");
-  mp->_vl_msg_id = htons (msg_id);
+  mp->_vl_msg_id = htons (this->msg_id_sad_add_del);
   mp->is_add = 1;
   mp->entry.sad_id = htonl (sad_id);
   mp->entry.spi = id->spi;
@@ -1635,28 +1732,67 @@ METHOD (kernel_ipsec_t, add_sa, status_t, private_kernel_vpp_ipsec_t *this,
   dst = id->dst->get_address (id->dst);
   memcpy (is_ipv6 ? mp->entry.tunnel_dst.un.ip6 : mp->entry.tunnel_dst.un.ip4,
 	  dst.ptr, dst.len);
-  if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
+  if (this->use_async_api)
     {
-      DBG1 (DBG_KNL, "vac adding SA failed");
-      goto error;
-    }
-  rmp = (void *) out;
-  if (rmp->retval)
-    {
-      DBG1 (DBG_KNL, "add SA failed rv:%d", ntohl (rmp->retval));
-      goto error;
-    }
+      this->mutex->lock (this->mutex);
+      INIT (sa_id, .src = id->src->clone (id->src),
+	    .dst = id->dst->clone (id->dst), .spi = id->spi,
+	    .proto = id->proto, );
+      INIT (sa, .sa_id = sad_id, .stat_index = ~0u, .sa_id_p = sa_id, );
+      this->sas->put (this->sas, sa_id, sa);
+      this->sa_stat_lock->lock (this->sa_stat_lock);
+      this->sas_by_id->put (this->sas_by_id, (void *) (uintptr_t) sad_id, sa);
+      this->sa_stat_lock->unlock (this->sa_stat_lock);
+      schedule_expiration (this, data, id);
+      this->mutex->unlock (this->mutex);
 
-  this->mutex->lock (this->mutex);
-  INIT (sa_id, .src = id->src->clone (id->src),
-	.dst = id->dst->clone (id->dst), .spi = id->spi, .proto = id->proto, );
-  INIT (sa, .sa_id = sad_id, .stat_index = ntohl (rmp->stat_index),
-	.sa_id_p = sa_id, );
-  DBG4 (DBG_KNL, "put sa by its sa_id %x !!!!!!", sad_id);
-  this->sas->put (this->sas, sa_id, sa);
-  schedule_expiration (this, data, id);
-  this->mutex->unlock (this->mutex);
-  rv = SUCCESS;
+      if (vac->send_async (vac, (char *) mp, sizeof (*mp), sad_id))
+	{
+	  DBG1 (DBG_KNL, "vac async adding SA failed");
+	  this->mutex->lock (this->mutex);
+	  this->sas->remove (this->sas, id);
+	  this->sa_stat_lock->lock (this->sa_stat_lock);
+	  this->sas_by_id->remove (this->sas_by_id,
+				   (void *) (uintptr_t) sad_id);
+	  this->sa_stat_lock->unlock (this->sa_stat_lock);
+	  this->mutex->unlock (this->mutex);
+	  sa_id->src->destroy (sa_id->src);
+	  sa_id->dst->destroy (sa_id->dst);
+	  free (sa_id);
+	  free (sa);
+	  goto error;
+	}
+      rv = SUCCESS;
+    }
+  else
+    {
+      if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
+	{
+	  DBG1 (DBG_KNL, "vac adding SA failed");
+	  goto error;
+	}
+      rmp = (void *) out;
+      if (rmp->retval)
+	{
+	  DBG1 (DBG_KNL, "add SA failed rv:%d", ntohl (rmp->retval));
+	  goto error;
+	}
+
+      this->mutex->lock (this->mutex);
+      INIT (sa_id, .src = id->src->clone (id->src),
+	    .dst = id->dst->clone (id->dst), .spi = id->spi,
+	    .proto = id->proto, );
+      INIT (sa, .sa_id = sad_id, .stat_index = ntohl (rmp->stat_index),
+	    .sa_id_p = sa_id, );
+      DBG4 (DBG_KNL, "put sa by its sa_id %x !!!!!!", sad_id);
+      this->sas->put (this->sas, sa_id, sa);
+      this->sa_stat_lock->lock (this->sa_stat_lock);
+      this->sas_by_id->put (this->sas_by_id, (void *) (uintptr_t) sad_id, sa);
+      this->sa_stat_lock->unlock (this->sa_stat_lock);
+      schedule_expiration (this, data, id);
+      this->mutex->unlock (this->mutex);
+      rv = SUCCESS;
+    }
 
 error:
   free (out);
@@ -1740,7 +1876,7 @@ METHOD (kernel_ipsec_t, query_sa, status_t, private_kernel_vpp_ipsec_t *this,
 	  /* k-loop for each threads - that you run VPP */
 	  for (k = 0; k < vec_len (res[i].combined_counter_vec); k++)
 	    {
-	      if (sa->stat_index <= vec_len (res[i].combined_counter_vec[k]))
+	      if (sa->stat_index < vec_len (res[i].combined_counter_vec[k]))
 		{
 		  DBG4 (DBG_KNL, "Thread: %d, Packets: %lu, Bytes: %lu", k,
 			res[i].combined_counter_vec[k][sa->stat_index].packets,
@@ -1790,36 +1926,22 @@ METHOD (kernel_ipsec_t, del_sa, status_t, private_kernel_vpp_ipsec_t *this,
   vl_api_ipsec_sad_entry_add_del_reply_t *rmp = NULL;
   status_t rv = FAILED;
   sa_t *sa;
+  uint32_t sa_id = 0;
 
   this->mutex->lock (this->mutex);
-  sa = this->sas->get (this->sas, id);
+  sa = this->sas->remove (this->sas, id);
   if (!sa)
     {
+      this->mutex->unlock (this->mutex);
       DBG1 (DBG_KNL, "SA not found");
-      rv = NOT_FOUND;
-      goto error;
+      return NOT_FOUND;
     }
-  mp = vl_msg_api_alloc (sizeof (*mp));
-  memset (mp, 0, sizeof (*mp));
-  mp->is_add = 0;
-  u16 msg_id =
-    vl_msg_api_get_msg_index ((u8 *) "ipsec_sad_entry_add_del_ab64b5c6");
-  mp->_vl_msg_id = htons (msg_id);
-  mp->entry.sad_id = htonl (sa->sa_id);
+  sa_id = sa->sa_id;
+  this->sa_stat_lock->lock (this->sa_stat_lock);
+  this->sas_by_id->remove (this->sas_by_id, (void *) (uintptr_t) sa_id);
+  this->sa_stat_lock->unlock (this->sa_stat_lock);
+  this->mutex->unlock (this->mutex);
 
-  if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
-    {
-      DBG1 (DBG_KNL, "vac removing SA failed");
-      goto error;
-    }
-  rmp = (void *) out;
-  if (rmp->retval)
-    {
-      DBG1 (DBG_KNL, "del SA failed rv:%d", ntohl (rmp->retval));
-      goto error;
-    }
-
-  void *temp = this->sas->remove (this->sas, id);
   if (sa->sa_id_p)
     {
       if (sa->sa_id_p->src)
@@ -1829,13 +1951,41 @@ METHOD (kernel_ipsec_t, del_sa, status_t, private_kernel_vpp_ipsec_t *this,
       free (sa->sa_id_p);
     }
   free (sa);
+
+  mp = vl_msg_api_alloc (sizeof (*mp));
+  memset (mp, 0, sizeof (*mp));
+  mp->is_add = 0;
+  mp->_vl_msg_id = htons (this->msg_id_sad_add_del);
+  mp->entry.sad_id = htonl (sa_id);
+
+  if (this->use_async_api)
+    {
+      if (vac->send_async (vac, (char *) mp, sizeof (*mp), 0))
+	{
+	  DBG1 (DBG_KNL, "vac async removing SA failed");
+	  goto error;
+	}
+    }
+  else
+    {
+      if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
+	{
+	  DBG1 (DBG_KNL, "vac removing SA failed");
+	  goto error;
+	}
+      rmp = (void *) out;
+      if (rmp->retval)
+	{
+	  DBG1 (DBG_KNL, "del SA failed rv:%d", ntohl (rmp->retval));
+	  goto error;
+	}
+    }
   rv = SUCCESS;
 error:
   if (out)
     free (out);
   if (mp)
     vl_msg_api_free (mp);
-  this->mutex->unlock (this->mutex);
   return rv;
 }
 
@@ -1937,10 +2087,17 @@ METHOD (kernel_ipsec_t, enable_udp_decap, bool,
 
 METHOD (kernel_ipsec_t, destroy, void, private_kernel_vpp_ipsec_t *this)
 {
+  if (vac)
+    vac->set_async_reply_cb (vac, NULL, NULL);
   this->mutex->destroy (this->mutex);
+  this->sa_stat_lock->destroy (this->sa_stat_lock);
   this->sas->destroy (this->sas);
+  this->sas_by_id->destroy (this->sas_by_id);
   this->spds->destroy (this->spds);
   this->routes->destroy (this->routes);
+  if (this->cached_if_addr)
+    this->cached_if_addr->destroy (this->cached_if_addr);
+  free (this->cached_if_name);
   if (this->sm)
     {
       stat_segment_disconnect_r (this->sm);
@@ -1979,9 +2136,12 @@ kernel_vpp_ipsec_create ()
         .next_spd_id = 0,
         .mutex = mutex_create(MUTEX_TYPE_DEFAULT),
         .sas = hashtable_create((hashtable_hash_t)sa_hash,
-                                (hashtable_equals_t)sa_equals, 32),
+                                (hashtable_equals_t)sa_equals, 16384),
+        .sas_by_id = hashtable_create(hashtable_hash_ptr,
+                                      hashtable_equals_ptr, 16384),
+        .sa_stat_lock = mutex_create(MUTEX_TYPE_DEFAULT),
         .spds = hashtable_create((hashtable_hash_t)interface_hash,
-                                 (hashtable_equals_t)interface_equals, 4),
+                                 (hashtable_equals_t)interface_equals, 8),
         .routes = linked_list_create(),
         .install_routes = lib->settings->get_bool(lib->settings,
                             "%s.install_routes", TRUE, lib->ns),
@@ -1991,8 +2151,27 @@ kernel_vpp_ipsec_create ()
         .use_async_crypto = lib->settings->get_bool(lib->settings,
                             "%s.plugins.kernel-vpp.use_async_crypto",
                             TRUE, lib->ns),
+        .use_async_api = lib->settings->get_bool(lib->settings,
+                            "%s.plugins.kernel-vpp.use_async_api",
+                            TRUE, lib->ns),
+        .cached_if_addr = NULL,
+        .cached_if_name = NULL,
         .sm = NULL,
     );
+
+  natt_port = lib->settings->get_int (
+    lib->settings, "%s.plugins.socket-default.natt", IKEV2_NATT_PORT, lib->ns);
+  this->msg_id_sad_add_del =
+    vl_msg_api_get_msg_index ((u8 *) "ipsec_sad_entry_add_del_ab64b5c6");
+  this->msg_id_sad_add_del_reply =
+    vl_msg_api_get_msg_index ((u8 *) "ipsec_sad_entry_add_del_reply_9ffac24b");
+  this->msg_id_spd_entry_add_del =
+    vl_msg_api_get_msg_index ((u8 *) "ipsec_spd_entry_add_del_338b7411");
+  this->msg_id_spd_entry_add_del_reply =
+    vl_msg_api_get_msg_index ((u8 *) "ipsec_spd_entry_add_del_reply_9ffac24b");
+
+  if (this->use_async_api && vac)
+    vac->set_async_reply_cb (vac, vpp_async_reply_cb, this);
 
   if (!init_spi (this))
     {

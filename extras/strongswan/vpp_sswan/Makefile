@@ -42,17 +42,13 @@ LDFLAGS= -lvppinfra \
 
 VERSION_VPP=$(shell (dpkg -s vpp 2>/dev/null | grep Version) | grep -Po '(?<=Version: )\d\d.\d\d')
 
-# check if VPP is installed
-ifneq ($(shell test "$(shell ldconfig -p | grep vppinfra.so | awk 'NR==1{print $$1;}')" && echo "yes"), yes)
-# check if VPPDIR exists
+# Always prefer local VPP headers/libs when present alongside system ldconfig
 ifeq ($(shell test -d $(VPPDIR) && echo "yes"), yes)
 	CFLAGS_I += -I$(VPPDIR)
 endif
-# check if VPPLIBS exists
 ifeq ($(shell test -d $(VPPLIBS) && echo "yes"), yes)
 	LDFLAGS += -L$(VPPLIBS)
 	LDFLAGS += -Wl,-rpath=$(VPPLIBS)
-endif
 endif
 
 SOURCES=$(wildcard *.c)

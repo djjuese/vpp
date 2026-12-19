@@ -68,6 +68,24 @@ struct vac_t
 			 int *out_len);
 
   /**
+   * Send VPP API message asynchronously without blocking for a reply.
+   * Replies are drained in the RX thread; optional tag is echoed in context.
+   *
+   * @param in      VPP API message to send
+   * @param in_len  length of the message to send
+   * @param tag     optional user tag (low 31 bits), 0 for fire-and-forget
+   */
+  status_t (*send_async) (vac_t *this, char *in, int in_len, uint32_t tag);
+
+  /**
+   * Register callback invoked for replies to send_async() messages.
+   *
+   * @param cb      callback function (receives reply msg, len, ctx)
+   * @param ctx     opaque user pointer
+   */
+  void (*set_async_reply_cb) (vac_t *this, event_cb_t cb, void *ctx);
+
+  /**
    * Register for VPP API event of a given kind.
    *
    * @param in       VPP API event message to register

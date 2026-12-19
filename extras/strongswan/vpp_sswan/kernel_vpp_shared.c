@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 
+#include <unistd.h>
 #include <library.h>
 #include <utils/debug.h>
 #include <threading/thread.h>
@@ -117,6 +118,12 @@ struct private_vac_t
    * Current sequence number for VPP API messages
    */
   refcount_t seq;
+
+  /**
+   * Optional callback invoked for async fire-and-batch API replies
+   */
+  event_cb_t async_reply_cb;
+  void *async_reply_ctx;
 };
 
 /**
@@ -234,6 +241,16 @@ vac_api_handler (private_vac_t *this, void *msg)
 
   rmp = (void *) msg;
   seq = (uintptr_t) rmp->context;
+
+  /* High bit marks pipelined non-blocking send_async() replies: handle in O(1)
+   * without touching entries_lock or condvars. */
+  if (seq & 0x80000000u)
+    {
+      if (this->async_reply_cb)
+	this->async_reply_cb ((char *) msg, l, this->async_reply_ctx);
+      vac_free (msg);
+      return;
+    }
 
   this->entries_lock->lock (this->entries_lock);
   entry = this->entries->get (this->entries, (void *) seq);
@@ -421,14 +438,16 @@ vac_write (private_vac_t *this, char *p, int l, uint32_t ctx)
   mp->client_index = am->my_client_index;
   mp->context = ctx;
   q = vl_shmem_get_input_queue (am->shmem_hdr);
-  if (svm_queue_add (q, (u8 *) &mp, 0))
+  /* Brief backpressure retry if VPP's shared-memory API queue is momentarily full */
+  for (int retry = 0; retry < 500; retry++)
     {
-      DBG1 (DBG_KNL, "vac vpe_api_write failed");
-      vac_free (mp);
-      return FAILED;
+      if (!svm_queue_add (q, (u8 *) &mp, 0))
+	return SUCCESS;
+      usleep (100);
     }
-
-  return SUCCESS;
+  DBG1 (DBG_KNL, "vac vpe_api_write failed (queue full)");
+  vac_free (mp);
+  return FAILED;
 }
 
 /**
@@ -544,6 +563,20 @@ METHOD (vac_t, vac_send_dump, status_t, private_vac_t *this, char *in,
   return send_vac (this, in, in_len, out, out_len, TRUE);
 }
 
+METHOD (vac_t, vac_send_async, status_t, private_vac_t *this, char *in,
+	int in_len, uint32_t tag)
+{
+  uint32_t ctx = 0x80000000u | (tag & 0x7fffffffu);
+  return vac_write (this, in, in_len, ctx);
+}
+
+METHOD (vac_t, vac_set_async_reply_cb, void, private_vac_t *this,
+	event_cb_t cb, void *ctx)
+{
+  this->async_reply_cb = cb;
+  this->async_reply_ctx = ctx;
+}
+
 METHOD (vac_t, register_event, status_t, private_vac_t *this, char *in,
 	int in_len, event_cb_t cb, uint16_t event_id, void *ctx)
 {
@@ -578,6 +611,8 @@ vac_create (char *name)
                     .destroy = _destroy,
                     .send = _vac_send,
                     .send_dump = _vac_send_dump,
+                    .send_async = _vac_send_async,
+                    .set_async_reply_cb = _vac_set_async_reply_cb,
                     .register_event = _register_event,
             },
             .rx_is_running = FALSE,
@@ -588,10 +623,12 @@ vac_create (char *name)
             .resume_cv = condvar_create(CONDVAR_TYPE_DEFAULT),
             .terminate_cv = condvar_create(CONDVAR_TYPE_DEFAULT),
             .entries_lock = mutex_create(MUTEX_TYPE_RECURSIVE),
-            .entries = hashtable_create(hashtable_hash_ptr, hashtable_equals_ptr, 4),
+            .entries = hashtable_create(hashtable_hash_ptr, hashtable_equals_ptr, 256),
             .events_lock = mutex_create(MUTEX_TYPE_DEFAULT),
-            .events = hashtable_create(hashtable_hash_ptr, hashtable_equals_ptr, 4),
+            .events = hashtable_create(hashtable_hash_ptr, hashtable_equals_ptr, 16),
             .seq = 0,
+            .async_reply_cb = NULL,
+            .async_reply_ctx = NULL,
     );
 
   clib_mem_init (0, 256 << 20);
