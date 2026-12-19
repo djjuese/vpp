@@ -250,9 +250,11 @@ cryptodev_frame_linked_algs_enqueue_internal (vlib_main_t *vm, cryptodev_cache_r
   n_enqueue =
     rte_cryptodev_enqueue_burst (cet->cryptodev_id, cet->cryptodev_q,
 				 (struct rte_crypto_op **) cops, max_to_enq);
-  ERROR_ASSERT (n_enqueue == max_to_enq);
-  cet->inflight += max_to_enq;
-  ring_elt->enq_elts_head += max_to_enq;
+  if (PREDICT_FALSE (n_enqueue < max_to_enq))
+    rte_mempool_put_bulk (cet->cop_pool, (void **) (cops + n_enqueue),
+			  max_to_enq - n_enqueue);
+  cet->inflight += n_enqueue;
+  ring_elt->enq_elts_head += n_enqueue;
   cryptodev_cache_ring_update_enq_head (ring);
   return;
 
@@ -380,9 +382,11 @@ cryptodev_aead_enqueue_internal (vlib_main_t *vm, cryptodev_cache_ring_elt_t *ri
   n_enqueue =
     rte_cryptodev_enqueue_burst (cet->cryptodev_id, cet->cryptodev_q,
 				 (struct rte_crypto_op **) cops, max_to_enq);
-  ERROR_ASSERT (n_enqueue == max_to_enq);
-  cet->inflight += max_to_enq;
-  ring_elt->enq_elts_head += max_to_enq;
+  if (PREDICT_FALSE (n_enqueue < max_to_enq))
+    rte_mempool_put_bulk (cet->cop_pool, (void **) (cops + n_enqueue),
+			  max_to_enq - n_enqueue);
+  cet->inflight += n_enqueue;
+  ring_elt->enq_elts_head += n_enqueue;
   cryptodev_cache_ring_update_enq_head (ring);
   return;
 

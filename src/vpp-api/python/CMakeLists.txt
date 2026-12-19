@@ -22,6 +22,7 @@ install(
     COMMAND ${PYTHON_EXECUTABLE} -m pip
       install .
 	--disable-pip-version-check
+	--no-build-isolation
 	--root=\$ENV{DESTDIR}/
 	--prefix=${CMAKE_INSTALL_PREFIX}
 	--no-deps

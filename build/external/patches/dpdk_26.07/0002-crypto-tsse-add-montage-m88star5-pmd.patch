@@ -1,0 +1,3373 @@
+Binary files clean/dpdk-26.07/buildtools/__pycache__/coff.cpython-312.pyc and dpdk-26.07/buildtools/__pycache__/coff.cpython-312.pyc differ
+diff -ruN clean/dpdk-26.07/drivers/crypto/meson.build dpdk-26.07/drivers/crypto/meson.build
+--- a/drivers/crypto/meson.build	2026-07-22 22:53:16.000000000 +0800
++++ b/drivers/crypto/meson.build	2026-12-19 17:36:34.259475639 +0800
+@@ -19,6 +19,7 @@
+         'octeontx',
+         'openssl',
+         'scheduler',
++        'tsse',
+         'uadk',
+         'virtio',
+ ]
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/meson.build dpdk-26.07/drivers/crypto/tsse/meson.build
+--- a/drivers/crypto/tsse/meson.build	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/meson.build	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,29 @@
++# SPDX-License-Identifier: BSD-3-Clause
++# Copyright(c) 2023 Montage-tech, Inc
++#
++
++if not is_linux
++    build = false
++    reason = 'only supported on Linux'
++    subdir_done()
++endif
++
++if is_windows
++    build = false
++    reason = 'not supported on Windows'
++    subdir_done()
++endif
++
++deps += ['bus_pci']
++deps += ['bus_vdev']
++
++sources = files(
++        'tsse_crypto_cap.c',
++        'tsse_crypto_dev.c',
++        'tsse_crypto_ops.c',
++		'tsse_sym_pmd.c',
++		'tsse_crypto_qp.c',
++		'tsse_sym_session.c',
++        'tsse_hw/tsse_qp.c',
++        'tsse_hw/tsse_pub_func.c',
++)
+\ No newline at end of file
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_cap.c dpdk-26.07/drivers/crypto/tsse/tsse_crypto_cap.c
+--- a/drivers/crypto/tsse/tsse_crypto_cap.c	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_cap.c	2026-12-19 17:37:30.334832623 +0800
+@@ -0,0 +1,486 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++
++#include <rte_cryptodev.h>
++
++#include "tsse_crypto_cap.h"
++
++static const struct rte_cryptodev_capabilities tsse_crypto_capabilities[] = {
++	/* Symmetric capabilities */
++	{	/* AES GMAC (AUTH) */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AUTH,
++			{.auth = {
++				.algo = RTE_CRYPTO_AUTH_AES_GMAC,
++				.block_size = 16,
++				.key_size = {
++					.min = 16,
++					.max = 32,
++					.increment = 8
++				},
++				.digest_size = {
++					.min = 8,
++					.max = 16,
++					.increment = 4
++				},
++				.iv_size = {
++					.min = 12,
++					.max = 12,
++					.increment = 0
++				}
++			}, }
++		}, }
++	},
++	{	/* SHA256 */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AUTH,
++			{.auth = {
++				.algo = RTE_CRYPTO_AUTH_SHA256,
++				.block_size = 64,
++				.key_size = {
++					.min = 0,
++					.max = 0,
++					.increment = 0
++				},
++				.digest_size = {
++					.min = 0,
++					.max = 32,
++					.increment = 0
++				},
++			}, }
++		}, }
++	},
++	{	/* SHA256 HMAC */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AUTH,
++			{.auth = {
++				.algo = RTE_CRYPTO_AUTH_SHA256_HMAC,
++				.block_size = 64,
++				.key_size = {
++					.min = 1,
++					.max = 32,
++					.increment = 1
++				},
++				.digest_size = {
++					.min = 0,
++					.max = 32,
++					.increment = 0
++				},
++			}, }
++		}, }
++	},
++	{	/* SHA384 */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AUTH,
++			{.auth = {
++				.algo = RTE_CRYPTO_AUTH_SHA384,
++				.block_size = 64,
++				.key_size = {
++					.min = 0,
++					.max = 0,
++					.increment = 0
++				},
++				.digest_size = {
++					.min = 0,
++					.max = 48,
++					.increment = 0
++					},
++			}, }
++		}, }
++	},
++	{	/* SHA384 HMAC */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AUTH,
++			{.auth = {
++				.algo = RTE_CRYPTO_AUTH_SHA384_HMAC,
++				.block_size = 64,
++				.key_size = {
++					.min = 1,
++					.max = 48,
++					.increment = 1
++				},
++				.digest_size = {
++					.min = 0,
++					.max = 48,
++					.increment = 0
++					},
++			}, }
++		}, }
++	},
++	{	/* SHA512 */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AUTH,
++			{.auth = {
++				.algo = RTE_CRYPTO_AUTH_SHA512,
++				.block_size = 128,
++				.key_size = {
++					.min = 0,
++					.max = 0,
++					.increment = 0
++				},
++				.digest_size = {
++					.min = 0,
++					.max = 64,
++					.increment = 0
++				},
++			}, }
++		}, }
++	},
++	{	/* SHA512 HMAC */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AUTH,
++			{.auth = {
++				.algo = RTE_CRYPTO_AUTH_SHA512_HMAC,
++				.block_size = 128,
++				.key_size = {
++					.min = 1,
++					.max = 64,
++					.increment = 1
++				},
++				.digest_size = {
++					.min = 0,
++					.max = 64,
++					.increment = 0
++				},
++			}, }
++			}, }
++	},
++	{	/* SM3 */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AUTH,
++			{.auth = {
++				.algo = RTE_CRYPTO_AUTH_SM3,
++				.block_size = 64,
++				.key_size = {
++					.min = 0,
++					.max = 0,
++					.increment = 0
++				},
++				.digest_size = {
++					.min = 0,
++					.max = 32,
++					.increment = 0
++				},
++			}, }
++		}, }
++	},
++	{	/* SM3 HMAC */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AUTH,
++			{.auth = {
++				.algo = RTE_CRYPTO_AUTH_SM3_HMAC,
++				.block_size = 64,
++				.key_size = {
++					.min = 1,
++					.max = 32,
++					.increment = 1
++				},
++				.digest_size = {
++					.min = 0,
++					.max = 32,
++					.increment = 0
++				},
++			}, }
++		}, }
++	},
++	{
++		/* AES ECB */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++				.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++				{.cipher = {
++						   .algo = RTE_CRYPTO_CIPHER_AES_ECB,
++						   .block_size = 16,
++						   .key_size = {
++							   .min = 16,
++							   .max = 32,
++							   .increment = 8
++						   },
++						   .iv_size = {
++							   .min = 0,
++							   .max = 0,
++							   .increment = 0
++						   }
++					   }, }
++			}, }
++	},
++	{	/* AES CBC */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++			{.cipher = {
++				.algo = RTE_CRYPTO_CIPHER_AES_CBC,
++				.block_size = 16,
++				.key_size = {
++					.min = 16,
++					.max = 32,
++					.increment = 8
++				},
++				.iv_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				}
++			}, }
++		}, }
++	},
++	{	/* AES CTR */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++			{.cipher = {
++				.algo = RTE_CRYPTO_CIPHER_AES_CTR,
++				.block_size = 16,
++				.key_size = {
++					.min = 16,
++					.max = 32,
++					.increment = 8
++				},
++				.iv_size = {
++					.min = 12,
++					.max = 16,
++					.increment = 4
++				}
++			}, }
++		}, }
++	},
++	{	/* AES XTS */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++			{.cipher = {
++				.algo = RTE_CRYPTO_CIPHER_AES_XTS,
++				.block_size = 16,
++				.key_size = {
++					.min = 32,
++					.max = 64,
++					.increment = 16
++				},
++				.iv_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				}
++			}, }
++		}, }
++	},
++	{	/* AES GCM */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AEAD,
++			{.aead = {
++				.algo = RTE_CRYPTO_AEAD_AES_GCM,
++				.block_size = 16,
++				.key_size = {
++					.min = 16,
++					.max = 32,
++					.increment = 8
++				},
++				.digest_size = {
++					.min = 8,
++					.max = 16,
++					.increment = 4
++				},
++				.aad_size = {
++					.min = 0,
++					.max = 32,
++					.increment = 1
++				},
++				.iv_size = {
++					.min = 12,
++					.max = 12,
++					.increment = 0
++				}
++			}, }
++		}, }
++	},
++	{
++		/* SM4 ECB */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++				.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++				{.cipher = {
++						   .algo = RTE_CRYPTO_CIPHER_SM4_ECB,
++						   .block_size = 16,
++						   .key_size = {
++							   .min = 16,
++							   .max = 16,
++							   .increment = 0
++						   },
++						   .iv_size = {
++							   .min = 0,
++							   .max = 0,
++							   .increment = 0
++						   }
++					   }, }
++			}, }
++	},
++	{	/* SM4 CBC */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++			{.cipher = {
++				.algo = RTE_CRYPTO_CIPHER_SM4_CBC,
++				.block_size = 16,
++				.key_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				},
++				.iv_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				}
++			}, }
++		}, }
++	},
++	{	/* SM4 CTR */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++			{.cipher = {
++				.algo = RTE_CRYPTO_CIPHER_SM4_CTR,
++				.block_size = 16,
++				.key_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				},
++				.iv_size = {
++					.min = 12,
++					.max = 16,
++					.increment = 4
++				}
++			}, }
++		}, }
++	},
++	{	/* SM4 CFB */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++			{.cipher = {
++				.algo = RTE_CRYPTO_CIPHER_SM4_CFB,
++				.block_size = 16,
++				.key_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				},
++				.iv_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				}
++			}, }
++		}, }
++	},
++	{	/* SM4 OFB */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++			{.cipher = {
++				.algo = RTE_CRYPTO_CIPHER_SM4_OFB,
++				.block_size = 16,
++				.key_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				},
++				.iv_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				}
++			}, }
++		}, }
++	},
++	{	/* SM4 XTS */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_CIPHER,
++			{.cipher = {
++				.algo = RTE_CRYPTO_CIPHER_SM4_XTS,
++				.block_size = 16,
++				.key_size = {
++					.min = 32,
++					.max = 32,
++					.increment = 0
++				},
++				.iv_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				}
++			}, }
++		}, }
++	},
++	{	/* SM4 GCM */
++		.op = RTE_CRYPTO_OP_TYPE_SYMMETRIC,
++		{.sym = {
++			.xform_type = RTE_CRYPTO_SYM_XFORM_AEAD,
++			{.aead = {
++				.algo = RTE_CRYPTO_AEAD_SM4_GCM,
++				.block_size = 16,
++				.key_size = {
++					.min = 16,
++					.max = 16,
++					.increment = 0
++				},
++				.digest_size = {
++					.min = 8,
++					.max = 16,
++					.increment = 4
++				},
++				.aad_size = {
++					.min = 0,
++					.max = 1024,
++					.increment = 1
++				},
++				.iv_size = {
++					.min = 12,
++					.max = 12,
++					.increment = 0
++				}
++			}, }
++		}, }
++	},
++	/* End of symmetric capabilities */
++
++	/* Asymmetric capabilities */
++	{	/* SM2 */
++		.op = RTE_CRYPTO_OP_TYPE_ASYMMETRIC,
++		{.asym = {
++			.xform_capa = {
++				.xform_type = RTE_CRYPTO_ASYM_XFORM_SM2,
++				.hash_algos = (1 << RTE_CRYPTO_AUTH_SM3),
++				.op_types =
++				((1<<RTE_CRYPTO_ASYM_OP_SIGN) |
++				 (1 << RTE_CRYPTO_ASYM_OP_VERIFY) |
++				 (1 << RTE_CRYPTO_ASYM_OP_ENCRYPT) |
++				 (1 << RTE_CRYPTO_ASYM_OP_DECRYPT)),
++				{.internal_rng = 0,
++				}
++			}
++		}
++		}
++	},
++	/* End of asymmetric capabilities */
++	RTE_CRYPTODEV_END_OF_CAPABILITIES_LIST()
++};
++
++const struct rte_cryptodev_capabilities *
++tsse_crypto_get_capabilities(uint64_t flags __rte_unused)
++{
++	return tsse_crypto_capabilities;
++}
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_cap.h dpdk-26.07/drivers/crypto/tsse/tsse_crypto_cap.h
+--- a/drivers/crypto/tsse/tsse_crypto_cap.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_cap.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++
++#ifndef _OTX_CRYPTODEV_CAPABILITIES_H_
++#define _OTX_CRYPTODEV_CAPABILITIES_H_
++
++#include <stdint.h>
++
++#include <rte_cryptodev.h>
++
++const struct rte_cryptodev_capabilities *
++tsse_crypto_get_capabilities(uint64_t flags);
++
++#endif /* _OTX_CRYPTODEV_CAPABILITIES_H_ */
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_desc.h dpdk-26.07/drivers/crypto/tsse/tsse_crypto_desc.h
+--- a/drivers/crypto/tsse/tsse_crypto_desc.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_desc.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,282 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++
++#ifndef __TSSE_CRYPTO_DESC_H__
++#define __TSSE_CRYPTO_DESC_H__
++#include <rte_common.h>
++
++/* definition of tsse crypto descriptors
++ * for hardware and software
++ */
++
++//rx ring: response descriptor size
++#define TSSE_HW_CPT_RX_DESC_SZ 64u
++
++/* tx ring: the descriptor size must be 256/512 bytes ,
++ * and 512 is the total size of descriptors fetched by hw at once
++ */
++#define TSSE_HW_CPT_SMALL_TX_DESC_SZ 0x100u
++#define TSSE_HW_CPT_BIG_TX_DESC_SZ 0x200u
++#define TSSE_HW_CPT_BIG_TX_DESC_MSK 0x1FFu
++
++#define TSSE_TX_DESC_INFLIGHT_WEIGHT(desc_space_len) \
++	(desc_space_len >> 8u) /*desc_len/TSSE_HW_CPT_SMALL_TX_DESC_SZ*/
++
++#define TSSE_HW_CPT_TX_DESC_SPACE_SZ(size) \
++	RTE_ALIGN_CEIL(size, TSSE_HW_CPT_SMALL_TX_DESC_SZ)
++#define TSSE_HW_CPT_TX_DESC_SZ_ALIGN(size) RTE_ALIGN_CEIL(size, 64)
++#define TSSE_HW_CPT_TX_DESC_CONF_SZ(size) (size >> 3u) /*8bytes(b4bits)*/
++
++#define TSSE_HW_CPT_AES_IV_SZ 16
++#define TSSE_HW_CPT_DESC_CIPHER_IV_OFF 120
++#define TSSE_HW_CPT_DESC_HASHCPH_AD_OFF \
++	136 //chained-cipher(hash cipher) additional data(iv or input digest) offset
++#define TSSE_HW_CPT_DESC_HMACCPH_AD_OFF \
++	200 //chained-cipher(hmac cipher) additional data(iv or input digest) offset
++
++#define TSSE_HW_CPT_AES128_KEY_SZ 16
++#define TSSE_HW_CPT_AES192_KEY_SZ 24
++#define TSSE_HW_CPT_AES256_KEY_SZ 32
++#define TSSE_HW_CPT_HASH_KEY_SZ 64
++#define TSSE_HW_CPT_MAX_KEY_SZ (TSSE_HW_CPT_AES256_KEY_SZ << 1u) /*xts aes256*/
++
++#define TSSE_HW_CPT_DESC_HMAC_KEY_OFF_256 64
++#define TSSE_HW_CPT_DESC_HMAC_KEY_OFF_NOT_256 72
++
++enum tsse_hw_crypto_direction { TSSE_HW_CPT_ENCRY = 0, TSSE_HW_CPT_DECRY = 1 };
++enum tsse_hw_crypto_partial {
++	TSSE_HW_CPT_PARTIAL_NONE =
++		0x0, //one time hash (no need response iv):2'b00
++	TSSE_HW_CPT_PARTIAL_START =
++		0x1, //the first input data block (need response iv):2'b01
++	TSSE_HW_CPT_PARTIAL_MID, //the middle iput data block (need response iv):2'b10
++	TSSE_HW_CPT_PARTIAL_END, //the last hash data block (no need response iv):2'b11
++	TSSE_HW_CPT_PARTIAL_DELIMITER
++};
++enum tsse_hw_crypto_cmd {
++	TSSE_HW_CPT_CMD_CIPHER = 0x1, //8b'0000_0001
++	TSSE_HW_CPT_CMD_AUTH = 0x2, //8'b0000_0010
++	TSSE_HW_CPT_CMD_HASH_CIPHER =
++		0x4, //8'b0000_0100 cipher and hash at the same time
++	TSSE_HW_CPT_CMD_CIPHER_HASH = 0x8, //8'b0000_1000 hash after cipher done
++	TSSE_HW_CPT_CMD_GM_CIPHER = 0x11, //8b'0001_0001
++	TSSE_HW_CPT_CMD_GM_AUTH = 0x12, //8'b0001_0010
++	TSSE_HW_CPT_CMD_GM_HASH_CIPHER = 0x14, //8'b0001_0100
++	TSSE_HW_CPT_CMD_GM_CIPHER_HASH = 0x18, //8'b0001_1000
++	TSSE_HW_CPT_CMD_ASYM_SM2 = 0x80, //8'b1000_0000
++	TSSE_HW_CPT_CMD_UTL_KDF = 0x40, //8'b0100_0000
++	TSSE_HW_CPT_CMD_TRNG = 0x20, //8'b0010_0000
++	TSSE_HW_CPT_CMD_ID_DELIMITER
++};
++
++enum tsse_hw_sym_cipher_mode {
++	TSSE_HW_CIPHER_MODE_SYM_ECB = 0x1, //8‘b0000_0001
++	TSSE_HW_CIPHER_MODE_SYM_CBC = 0x2, //8'b0000_0010
++	TSSE_HW_CIPHER_MODE_SYM_OFB = 0x4, //8'b0000_0010
++	TSSE_HW_CIPHER_MODE_SYM_CTR = 0x8, //8'b0000_0100
++	TSSE_HW_CIPHER_MODE_SYM_XTS = 0x10, //8'b0000_1000
++	TSSE_HW_CIPHER_MODE_SYM_CFB = 0x20, //8'b0001_0000
++	TSSE_HW_CIPHER_MODE_SYM_DELIMITER
++};
++
++enum tsse_hw_asym_cipher_mode {
++	TSSE_HW_CIPHER_MODE_ASYM_SM2_KG_DG =
++		0x1, //SM2 point G multiply a ramdom number or a private key  --- 8'b0000_0001
++	TSSE_HW_CIPHER_MODE_ASYM_SM2_KP =
++		0x2, //SM2 normal point multiplication --- 8'b0000_0010
++	TSSE_HW_CIPHER_MODE_ASYM_SM2_SIGN = 0x4, //SM2 sign --- 8'b0000_0100
++	TSSE_HW_CIPHER_MODE_ASYM_SM2_VERIFY = 0x8, //SM2 verify --- 8'b0000_1000
++	TSSE_HW_CIPHER_MODE_UTL_KDF_ONLY =
++		0x10, // just do KDF only --- 8'b0001_0000
++	TSSE_HW_CIPHER_MODE_UTL_KDF_SM2_ENC =
++		0x20, // KDF and remaining steps fo SM2 encryption --- 8'b0010_0000
++	TSSE_HW_CIPHER_MODE_UTL_KDF_SM2_DEC =
++		0x40, //KDF and remaining steps of SM2 decryption  --- 8'b0100_0000
++	TSSE_HW_CIPHER_MODE_ASYM_DELIMITER
++};
++
++enum tsse_hw_hash_mode {
++	TSSE_HW_HASH_MODE_SHA256 = 0x0,
++	TSSE_HW_HASH_MODE_SHA384 = 0x1,
++	TSSE_HW_HASH_MODE_SHA512 = 0x2,
++};
++#define TSSE_HW_HASH_MODE_SM3 TSSE_HW_HASH_MODE_SHA256
++
++enum tsse_hw_cpt_hash_key_sz {
++	TSSE_HW_CPT_KEY_SZ_SHA256 = 32u,
++	TSSE_HW_CPT_KEY_SZ_SHA384 = 48u,
++	TSSE_HW_CPT_KEY_SZ_SHA512 = 64u,
++};
++enum tsse_hw_cpt_hash_key_sz_type {
++	TSSE_HW_CPT_KEY_TYPE_SHA256 = 0x1,
++	TSSE_HW_CPT_KEY_TYPE_SHA384 = 0x2,
++	TSSE_HW_CPT_KEY_TYPE_SHA512 = 0x4,
++};
++
++enum tsse_hw_cpt_cipher_key_sz_type {
++	TSSE_HW_CPT_KEY_TYPE_AES128 = 0x1,
++	TSSE_HW_CPT_KEY_TYPE_AES192 = 0x2,
++	TSSE_HW_CPT_KEY_TYPE_AES256 = 0x4,
++};
++#define TSSE_HW_CPT_KEY_TYPE_SM4 0x1
++
++enum {
++	TSSE_GCM_NOT_USED = 0x0,
++	TSSE_GMAC_ONLY = 0x1,
++	TSSE_GCM_ENC = 0x3,
++	TSSE_GCM_DEC = 0x2,
++};
++
++#define TSSE_CPT_SW_DEPEND 0x8
++
++#pragma pack(push)
++/*disable compiler byte alginment*/
++#pragma pack(1)
++/*header of tsse request descriptor*/
++struct tsse_hw_cpt_tx_desc_hdr {
++	uint8_t conf_size;
++	uint8_t cmd_id;
++	uint8_t cipher_mode;
++	uint8_t hash_mode : 2;
++	uint8_t reserved0 : 2;
++	uint8_t cookie1 : 4;
++	uint8_t direction : 1;
++	uint8_t cipher_key_sz : 3;
++	uint8_t hash_key_sz : 3;
++	uint8_t reserved1 : 1;
++	uint8_t hmac_en : 1;
++	uint8_t partial : 2;
++	uint8_t buf_line_index : 1;
++	uint8_t buf_line_index_reserved : 1;
++	uint8_t hw_dependency_en : 1;
++	uint8_t hw_start_flag_set : 1; //hw_start_flag_set : hw create dependency session
++	uint8_t hw_start_flag_clr : 1; //hw_start_flag_clr : hw clear dependency session
++	uint16_t small_add_len : 5;
++	uint16_t reserved3 : 3;
++	uint16_t big_aad_used : 1;
++	uint16_t small_aad_used : 1;
++	uint16_t gcm_operation : 2;
++	uint16_t addr_or_array : 1;
++	uint16_t reserved4 : 3;
++};
++
++#define TSSE_CPT_HW_HASH_OUTPUT_SZ1(digest_len) (digest_len > 32 ? 64 : 32)
++struct tsse_hw_cpt_tx_desc_user_info {
++	uint64_t session_cookie;
++	uint64_t input_addr;
++	uint32_t input_size;
++	uint32_t output_size;
++	uint64_t output_addr;
++	uint32_t output_size1;
++	uint32_t reserved1;
++	uint64_t output_addr1;
++};
++
++// gcm foot
++#define TSSE_HW_MAX_SMALL_AAD_LEN 32u
++#define TSSE_HW_GCM_SJ_LEN 32u
++#define TSSE_HW_CPT_DESC_GCM_GHASH_OFF 136u
++struct tsse_hw_cpt_tx_desc_gcm_info {
++	uint64_t ghash_init[2];
++	uint8_t iv[TSSE_HW_CPT_AES_IV_SZ];
++};
++#define TSSE_HW_CPT_DESC_GCM_LEN          \
++	(TSSE_HW_CPT_DESC_GCM_GHASH_OFF + \
++	 sizeof(struct tsse_hw_cpt_tx_desc_gcm_info))
++
++typedef enum {
++    TSSE_SYM_DUMMY_DATA_BYTES_8 = 8,
++    TSSE_SYM_DUMMY_DATA_BYTES_16 = 16,
++    TSSE_SYM_DUMMY_DATA_BYTES_32 = 32,
++    TSSE_SYM_DUMMY_DATA_BYTES_40 = 40,
++    TSSE_SYM_DUMMY_DATA_BYTES_48 = 48,
++    TSSE_SYM_DUMMY_DATA_BYTES_80 = 80,
++} tsse_sym_desc_dummy_len_t;
++typedef struct tsse_sym_gcm_comm {
++    uint64_t total_alen; // big endian, for AAD bit length
++	uint64_t total_clen; // big endian, for cipher text bit length
++	uint8_t small_aad[TSSE_HW_MAX_SMALL_AAD_LEN];
++} tsse_sym_gcm_comm_t;
++typedef struct tsse_sym_key128_gcm_info {
++
++    /* LWs 14-17 */
++	uint8_t key[TSSE_HW_CPT_AES128_KEY_SZ];
++	/* LWs 18-29 */
++	tsse_sym_gcm_comm_t gcm_info;
++} tsse_sym_key128_gcm_info_t;
++
++typedef struct tsse_sym_key192_gcm_info {
++    /* LWs 14-19 */
++	uint8_t key[TSSE_HW_CPT_AES192_KEY_SZ];
++	/* LWs 20-31 */
++	tsse_sym_gcm_comm_t gcm_info;
++} tsse_sym_key192_gcm_info_t;
++
++typedef struct tsse_sym_key256_gcm_info {
++    /* LWs 14-21 */
++	uint8_t key[TSSE_HW_CPT_AES256_KEY_SZ];
++	/* LWs 22-33 */
++	tsse_sym_gcm_comm_t gcm_info;
++} tsse_sym_key256_gcm_info_t;
++
++typedef struct tsse_sym_gcm_foot {
++	/* LWs 14-33 */
++	union {
++		uint8_t fixed_dummy_data[TSSE_SYM_DUMMY_DATA_BYTES_80];
++		tsse_sym_key128_gcm_info_t gcm_info_128;
++		tsse_sym_key192_gcm_info_t gcm_info_192;
++		tsse_sym_key256_gcm_info_t gcm_info_256;
++	} u;
++	struct tsse_hw_cpt_tx_desc_gcm_info gcm_info;
++} tsse_sym_gcm_foot_t;
++
++#define TSSE_HW_SYM_STATUS_OK 0x1
++#define TSSE_HW_SYM_STATUS_DEPEND_ERR 0x4
++#define TSSE_HW_CPT_STATUS_TIMEOUT 0xFF
++
++#define TSSE_RING_EMPTY_SIG 0x7F7F7F7F
++#define TSSE_RING_EMPTY_SIG_OFF 0x8
++#define TSSE_HW_CPT_RX_COOKIE1_TEST(base, bit) \
++	(!!((*((uint8_t *)base + 0xb)) & (1 << (bit + 4))))
++#define TSSE_HW_CPT_TX_SM2_COOKIE1_SET(base, bit) \
++	(*((uint8_t *)base + 0x5) |= (1 << bit))
++#define TSSE_HW_CPT_TX_COOKIE1_SET(base, bit) \
++	(*((uint8_t *)base + 0x3) |= (1 << (bit + 4)))
++
++enum tsse_hw_cpt_cookie1_bit {
++	/* the space size of request descriptor (with dummy descriptor):
++     * 1 for 512 byte, 0 for 256byte
++     */
++	TSSE_CPT_COOKIE1_BIT_TX_SPACE = 0,
++};
++/*check whether the request descriptor with dummy is big, by response descriptor's cookie1*/
++#define TSSE_CPT_IS_BIG_TX_BY_RX(rx_desc_base) \
++	TSSE_HW_CPT_RX_COOKIE1_TEST(rx_desc_base, TSSE_CPT_COOKIE1_BIT_TX_SPACE)
++
++#define TSSE_CPT_CMD_IN_RX_DESC(rx_desc_base) (*((uint8_t *)rx_desc_base + 8))
++#define TSSE_CPT_SESS_IN_RX_DESC(rx_desc_base) (rx_desc_base)
++
++/*tsse response descriptor*/
++struct tsse_hw_sym_rx_desc {
++	uint64_t session_cookie;
++	uint8_t cmd_id;
++	uint16_t mode;
++	uint8_t partial : 2;
++	uint8_t direction : 1;
++	uint8_t gen_hmac : 1;
++	uint8_t cookie1 : 4;
++	uint8_t status;
++	uint8_t reserved1 : 4;
++	uint8_t desc_size : 1;
++	uint8_t reserved2 : 3;
++	uint16_t reserved3;
++	/*aligned up to 64byte*/
++	uint64_t reserved4[6];
++};
++
++/*#pragma pack()*/
++#pragma pack(pop)
++/*enable compiler byte alginment*/
++
++#endif
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_dev.c dpdk-26.07/drivers/crypto/tsse/tsse_crypto_dev.c
+--- a/drivers/crypto/tsse/tsse_crypto_dev.c	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_dev.c	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,129 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++
++#include <bus_pci_driver.h>
++#include <rte_common.h>
++#include <cryptodev_pmd.h>
++#include <rte_log.h>
++#include <rte_pci.h>
++#include <rte_crypto.h>
++
++#include "tsse_crypto_dev.h"
++#include "tsse_crypto_ops.h"
++#include "tsse_crypto_log.h"
++#include "tsse_sym_pmd.h"
++
++#include "tsse_hw/tsse_pub_func.h"
++
++uint8_t tsse_cryptodev_driver_id;
++
++static struct rte_pci_id tsse_pci_id_table[] = {
++	{
++		RTE_PCI_DEVICE(PCI_VENDOR_ID_TSSE, TSSE_PF_DEVICE_ID),
++	},
++	{
++		RTE_PCI_DEVICE(PCI_VENDOR_ID_TSSE, TSSE_VF_DEVICE_ID),
++	},
++	/* sentinel */
++	{ .device_id = 0 },
++};
++
++static int tsse_pci_probe(struct rte_pci_driver *pci_drv,
++			  struct rte_pci_device *pci_dev)
++{
++	struct tsse_cryptodev_private *dev_prv;
++	struct rte_cryptodev *cryptodev;
++	char name[RTE_CRYPTODEV_NAME_MAX_LEN];
++	struct rte_cryptodev_pmd_init_params init_params = {
++		.name = "",
++		.socket_id = pci_dev->device.numa_node,
++		.private_data_size = sizeof(struct tsse_cryptodev_private)
++	};
++
++	if (pci_drv == NULL)
++		return -ENODEV;
++
++	rte_pci_device_name(&pci_dev->addr, name, sizeof(name));
++
++	cryptodev =
++		rte_cryptodev_pmd_create(name, &pci_dev->device, &init_params);
++	if (cryptodev == NULL)
++		return -ENODEV;
++
++	cryptodev->device = &pci_dev->device;
++	cryptodev->dev_ops = &tsse_cdev_ops;
++	cryptodev->driver_id = tsse_cryptodev_driver_id;
++	cryptodev->feature_flags = RTE_CRYPTODEV_FF_ASYMMETRIC_CRYPTO |
++				   RTE_CRYPTODEV_FF_HW_ACCELERATED |
++				   RTE_CRYPTODEV_FF_SYMMETRIC_CRYPTO |
++				   RTE_CRYPTODEV_FF_SYM_OPERATION_CHAINING |
++				   RTE_CRYPTODEV_FF_OOP_LB_IN_LB_OUT |
++				   RTE_CRYPTODEV_FF_DIGEST_ENCRYPTED;
++
++	cryptodev->enqueue_burst = tsse_crypto_enqueue_burst;
++	cryptodev->dequeue_burst = tsse_crypto_dequeue_burst;
++
++	dev_prv = cryptodev->data->dev_private;
++	dev_prv->pci_dev = pci_dev;
++
++	for (int i = 0; i < 6; i++) {
++		TSSE_LOG_INFO("[DRV %s]: "
++			     "(vendor_id: 0x%x device_id: 0x%x)"
++			     "bar[%d]: phys_addr=0x%" PRIx64 " len=0x%" PRIx64
++			     " addr=%p\n",
++			     pci_drv->driver.name,
++			     (unsigned int)pci_dev->id.vendor_id,
++			     (unsigned int)pci_dev->id.device_id, i,
++			     pci_dev->mem_resource[i].phys_addr,
++			     pci_dev->mem_resource[i].len,
++			     pci_dev->mem_resource[i].addr);
++	}
++
++	rte_cryptodev_pmd_probing_finish(cryptodev);
++
++	TSSE_LOG_INFO("[DRV %s]: Success to create device "
++		      "(vendor_id: 0x%x device_id: 0x%x)",
++		      pci_drv->driver.name, (unsigned int)pci_dev->id.vendor_id,
++		      (unsigned int)pci_dev->id.device_id);
++	TSSE_set_delay_ms_func(rte_delay_ms);
++	return 0;
++}
++
++static int tsse_pci_remove(struct rte_pci_device *pci_dev)
++{
++	struct rte_cryptodev *cryptodev;
++	char name[RTE_CRYPTODEV_NAME_MAX_LEN];
++
++	if (pci_dev == NULL)
++		return -EINVAL;
++
++	rte_pci_device_name(&pci_dev->addr, name, sizeof(name));
++
++	cryptodev = rte_cryptodev_pmd_get_named_dev(name);
++	if (cryptodev == NULL)
++		return -ENODEV;
++
++	/* free crypto device */
++	rte_cryptodev_pmd_destroy(cryptodev);
++
++	return 0;
++}
++
++static struct rte_pci_driver tsse_cryptodev_pmd = {
++	.id_table = tsse_pci_id_table,
++	.drv_flags = RTE_PCI_DRV_NEED_MAPPING,
++	.probe = tsse_pci_probe,
++	.remove = tsse_pci_remove,
++};
++
++static struct cryptodev_driver tsse_cryptodev_drv;
++
++RTE_PMD_REGISTER_PCI(CRYPTODEV_NAME_TSSE_PMD, tsse_cryptodev_pmd);
++RTE_PMD_REGISTER_PCI_TABLE(CRYPTODEV_NAME_TSSE_PMD, tsse_pci_id_table);
++RTE_PMD_REGISTER_KMOD_DEP(CRYPTODEV_NAME_TSSE_PMD, "vfio-pci");
++RTE_PMD_REGISTER_CRYPTO_DRIVER(tsse_cryptodev_drv, tsse_cryptodev_pmd.driver,
++			       tsse_cryptodev_driver_id);
++
++RTE_LOG_REGISTER(tsse_logtype, pmd.tsse.ct, NOTICE);
++RTE_LOG_REGISTER(tsse_dp_logtype, pmd.tsse.dp, NOTICE);
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_dev.h dpdk-26.07/drivers/crypto/tsse/tsse_crypto_dev.h
+--- a/drivers/crypto/tsse/tsse_crypto_dev.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_dev.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++
++#ifndef _TSSE_CRYPTODEV_H_
++#define _TSSE_CRYPTODEV_H_
++
++#include <stdint.h>
++#include <bus_pci_driver.h>
++
++/* Device ID */
++#define PCI_VENDOR_ID_TSSE		0x1b00
++#define TSSE_PF_DEVICE_ID		0xd011
++#define TSSE_VF_DEVICE_ID		0xd021
++
++/* TSSE cryptodev PMD name */
++#define CRYPTODEV_NAME_TSSE_PMD	crypto_tsse
++
++/** private data structure for a TSSE device.
++ * there can be one of these on each tsse_pci_device (VF).
++ */
++struct tsse_cryptodev_private {
++	struct rte_pci_device *pci_dev;
++	/**< Device instance for this rte_cryptodev */
++	uint8_t dev_id;
++	
++	uint16_t min_enq_burst_threshold;
++};
++
++/* Crypto device driver ID */
++extern uint8_t tsse_cryptodev_driver_id;
++		
++#endif /* _TSSE_CRYPTODEV_H_ */
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_log.h dpdk-26.07/drivers/crypto/tsse/tsse_crypto_log.h
+--- a/drivers/crypto/tsse/tsse_crypto_log.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_log.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,50 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++
++#ifndef _TSSE_PMD_LOGS_H_
++#define _TSSE_PMD_LOGS_H_
++
++#include <rte_log.h>
++#include <rte_hexdump.h>
++
++#define TSSE_LOGTYPE tsse_logtype
++#define TSSE_DP_LOGTYPE tsse_dp_logtype
++
++extern int tsse_logtype;
++extern int tsse_dp_logtype;
++
++/* Define the CPT_LOGTYPE macro for TSSE */
++#define TSSE_PMD_DRV_LOG_RAW(level, fmt, args...)                       \
++	rte_log(RTE_LOG_##level, TSSE_LOGTYPE, "tsse: %s(): " fmt "\n", \
++		__func__, ##args)
++
++#define TSSE_LOG_DEBUG(fmt, args...) TSSE_PMD_DRV_LOG_RAW(DEBUG, fmt, ##args)
++#define TSSE_LOG_INFO(fmt, args...) TSSE_PMD_DRV_LOG_RAW(INFO, fmt, ##args)
++#define TSSE_LOG_WARN(fmt, args...) TSSE_PMD_DRV_LOG_RAW(WARNING, fmt, ##args)
++#define TSSE_LOG_ERR(fmt, args...) TSSE_PMD_DRV_LOG_RAW(ERR, fmt, ##args)
++
++/*
++ * DP logs, toggled out at compile time if level lower than current level.
++ * DP logs would be logged under 'PMD' type. So for dynamic logging, the
++ * level of 'pmd' has to be used.
++ */
++#define TSSE_LOG_DP(level, fmt, args...)                                       \
++	(void)((RTE_LOG_##level <= RTE_LOG_DP_LEVEL) ?                         \
++		       rte_log(RTE_LOG_##level, TSSE_DP_LOGTYPE,               \
++			       "tsse_dp: %s(): " fmt "\n", __func__, ##args) : \
++			     0)
++
++#define TSSE_LOG_DP_DEBUG(fmt, args...) TSSE_LOG_DP(DEBUG, fmt, ##args)
++#define TSSE_LOG_DP_INFO(fmt, args...) TSSE_LOG_DP(INFO, fmt, ##args)
++#define TSSE_LOG_DP_WARN(fmt, args...) TSSE_LOG_DP(WARNING, fmt, ##args)
++#define TSSE_LOG_DP_ERR(fmt, args...) TSSE_LOG_DP(ERR, fmt, ##args)
++
++#define TSSE_DP_HEXDUMP_DEBUG(...)                                        \
++	(void)((RTE_LOG_DEBUG <= RTE_LOG_DP_LEVEL) ?                      \
++		       (rte_log_can_log(TSSE_DP_LOGTYPE, RTE_LOG_DEBUG) ? \
++				rte_hexdump(stdout, ##__VA_ARGS__) :      \
++				      0) :                                      \
++			     0)
++
++#endif /* _TSSE_PMD_LOGS_H_ */
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_ops.c dpdk-26.07/drivers/crypto/tsse/tsse_crypto_ops.c
+--- a/drivers/crypto/tsse/tsse_crypto_ops.c	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_ops.c	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,243 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#include <stdint.h>
++#include <rte_crypto.h>
++#include <rte_cryptodev.h>
++
++#include "tsse_crypto_desc.h"
++#include "tsse_hw/tsse_hw.h"
++#include "tsse_crypto_cap.h"
++#include "tsse_crypto_dev.h"
++#include "tsse_crypto_session.h"
++#include "tsse_crypto_ops.h"
++#include "tsse_crypto_qp.h"
++#include "tsse_crypto_log.h"
++
++/* PMD ops */
++static int
++tsse_cryptodev_config(__rte_unused struct rte_cryptodev *dev,
++		      __rte_unused struct rte_cryptodev_config *config)
++{
++	return 0;
++}
++
++static int tsse_cryptodev_start(__rte_unused struct rte_cryptodev *dev)
++{
++	return 0;
++}
++
++static void tsse_cryptodev_stop(__rte_unused struct rte_cryptodev *dev)
++{
++	return;
++}
++
++static int tsse_cryptodev_close(struct rte_cryptodev *dev)
++{
++	int i, ret;
++
++	for (i = 0; i < dev->data->nb_queue_pairs; i++) {
++		ret = dev->dev_ops->queue_pair_release(dev, i);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++static void tsse_cryptodev_info_get(struct rte_cryptodev *dev,
++				    struct rte_cryptodev_info *info)
++{
++	if (info == NULL)
++		return;
++
++	info->max_nb_queue_pairs = tsse_get_max_qp_num(
++		(struct tsse_cryptodev_private *)dev->data->dev_private);
++
++	info->feature_flags = dev->feature_flags;
++	info->capabilities = tsse_crypto_get_capabilities(info->feature_flags);
++
++	info->driver_id = tsse_cryptodev_driver_id;
++
++	/* No limit of number of sessions */
++	info->sym.max_nb_sessions = 0;
++
++	/* What is the intention, what are proper for values */
++	info->min_mbuf_headroom_req = 24;
++	info->min_mbuf_tailroom_req = 8;
++}
++
++static void tsse_cryptodev_stats_get(struct rte_cryptodev *dev,
++				     struct rte_cryptodev_stats *stats)
++{
++	struct tsse_qpair *qp;
++	void **queue_pairs;
++	unsigned int i;
++	unsigned int max_nb_queue_pairs = tsse_get_max_qp_num(
++		(struct tsse_cryptodev_private *)dev->data->dev_private);
++
++	if (stats == NULL || dev == NULL) {
++		TSSE_LOG_ERR("invalid param: dev %p", dev);
++		return;
++	}
++
++	queue_pairs = dev->data->queue_pairs;
++
++	for (i = 0; i < max_nb_queue_pairs; i++) {
++		qp = (struct tsse_qpair *)queue_pairs[i];
++		if (qp == NULL) {
++			continue;
++		}
++		stats->enqueued_count += qp->stats.enqueued_count;
++		stats->dequeued_count += qp->stats.dequeued_count;
++		stats->enqueue_err_count += qp->stats.enqueue_err_count;
++		stats->dequeue_err_count += qp->stats.dequeue_err_count;
++	}
++}
++
++static void tsse_cryptodev_stats_reset(struct rte_cryptodev *dev)
++{
++	struct tsse_qpair *qp;
++	void **queue_pairs;
++	unsigned int i;
++	unsigned int max_nb_queue_pairs = tsse_get_max_qp_num(
++		(struct tsse_cryptodev_private *)dev->data->dev_private);
++
++	if (dev == NULL) {
++		TSSE_LOG_ERR("invalid param: dev %p", dev);
++		return;
++	}
++
++	queue_pairs = dev->data->queue_pairs;
++
++	for (i = 0; i < max_nb_queue_pairs; i++) {
++		qp = (struct tsse_qpair *)queue_pairs[i];
++		if (qp == NULL) {
++			continue;
++		}
++		memset(&(qp->stats), 0, sizeof(qp->stats));
++	}
++}
++
++static int tsse_queue_pair_release(struct rte_cryptodev *dev,
++				   uint16_t que_pair_id)
++{
++	struct tsse_qpair **qp;
++	int ret;
++
++	qp = (struct tsse_qpair **)&dev->data->queue_pairs[que_pair_id];
++	if (qp == NULL)
++		return 0;
++
++	ret = tsse_qp_release(dev, que_pair_id);
++
++	return ret;
++}
++
++static int tsse_queue_pair_setup(struct rte_cryptodev *dev, uint16_t qp_id,
++				 const struct rte_cryptodev_qp_conf *qp_conf,
++				 int socket_id)
++{
++	struct tsse_qpair *qp;
++	int ret;
++
++	qp = (struct tsse_qpair *)dev->data->queue_pairs[qp_id];
++	if (qp != NULL) {
++		ret = dev->dev_ops->queue_pair_release(dev, qp_id);
++		if (ret < 0)
++			return -EBUSY;
++	}
++
++	ret = tsse_qp_setup(dev, qp_id, qp_conf, socket_id);
++
++	return ret;
++}
++
++static unsigned int
++tsse_sym_session_get_size(struct rte_cryptodev *dev __rte_unused)
++{
++	return RTE_ALIGN_CEIL(sizeof(struct tsse_sym_session), 8);
++}
++
++static int tsse_sym_session_configure(struct rte_cryptodev *dev,
++				      struct rte_crypto_sym_xform *xform,
++				      struct rte_cryptodev_sym_session *sess)
++{
++	return tsse_sym_config_session(dev, xform,
++				       CRYPTODEV_GET_SYM_SESS_PRIV(sess));
++}
++
++static void
++tsse_sym_session_clear(struct rte_cryptodev *dev __rte_unused,
++		       struct rte_cryptodev_sym_session *sess __rte_unused)
++{
++	return;
++}
++
++static unsigned int
++tsse_asym_session_get_size(struct rte_cryptodev *dev __rte_unused)
++{
++	return RTE_ALIGN_CEIL(sizeof(struct tsse_asym_session), 8);
++}
++
++static int tsse_asym_session_configure(struct rte_cryptodev *dev __rte_unused,
++				       struct rte_crypto_asym_xform *xform,
++				       struct rte_cryptodev_asym_session *sess)
++{
++	struct tsse_asym_session *asym_session;
++	int ret = 0;
++
++	asym_session = (struct tsse_asym_session *)sess->sess_private_data;
++	memset(asym_session, 0, sizeof(*asym_session));
++
++	asym_session->xform.xform_type = xform->xform_type;
++	switch (xform->xform_type) {
++	case RTE_CRYPTO_ASYM_XFORM_SM2:
++		break;
++	default:
++		ret = -ENOTSUP;
++	}
++
++	if (ret) {
++		TSSE_LOG_ERR("Unsupported xform type");
++		return ret;
++	}
++
++	return 0;
++}
++
++static void tsse_asym_session_clear(struct rte_cryptodev *dev,
++				    struct rte_cryptodev_asym_session *sess)
++{
++	void *sess_priv = sess->sess_private_data;
++	struct tsse_asym_session *asym_session =
++		(struct tsse_asym_session *)sess_priv;
++
++	/* asym only supports sm2, so there is not additional clear */
++	if (sess_priv) {
++		memset(asym_session, 0, tsse_asym_session_get_size(dev));
++	}
++}
++
++struct rte_cryptodev_ops tsse_cdev_ops = {
++	/* Device related operations */
++	.dev_configure = tsse_cryptodev_config,
++	.dev_start = tsse_cryptodev_start,
++	.dev_stop = tsse_cryptodev_stop,
++	.dev_close = tsse_cryptodev_close,
++	.dev_infos_get = tsse_cryptodev_info_get,
++
++	.stats_get = tsse_cryptodev_stats_get,
++	.stats_reset = tsse_cryptodev_stats_reset,
++	.queue_pair_setup = tsse_queue_pair_setup,
++	.queue_pair_release = tsse_queue_pair_release,
++
++	/* Crypto related operations */
++	.sym_session_get_size = tsse_sym_session_get_size,
++	.sym_session_configure = tsse_sym_session_configure,
++	.sym_session_clear = tsse_sym_session_clear,
++
++	.asym_session_get_size = tsse_asym_session_get_size,
++	.asym_session_configure = tsse_asym_session_configure,
++	.asym_session_clear = tsse_asym_session_clear,
++};
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_ops.h dpdk-26.07/drivers/crypto/tsse/tsse_crypto_ops.h
+--- a/drivers/crypto/tsse/tsse_crypto_ops.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_ops.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++
++#ifndef _TSSE_CRYPTODEV_OPS_H_
++#define _TSSE_CRYPTODEV_OPS_H_
++
++#include <stdint.h>
++
++#include <rte_compat.h>
++#include <cryptodev_pmd.h>
++
++extern struct rte_cryptodev_ops tsse_cdev_ops;
++
++#endif /* _TSSE_CRYPTODEV_OPS_H_ */
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_qp.c dpdk-26.07/drivers/crypto/tsse/tsse_crypto_qp.c
+--- a/drivers/crypto/tsse/tsse_crypto_qp.c	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_qp.c	2026-12-19 18:59:08.039284187 +0800
+@@ -0,0 +1,657 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#include <assert.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <rte_branch_prediction.h>
++#include <rte_common.h>
++#include <cryptodev_pmd.h>
++#include <rte_errno.h>
++#include <rte_mempool.h>
++#include <rte_memzone.h>
++#include <rte_string_fns.h>
++#include <rte_ring.h>
++#include "tsse_crypto_qp.h"
++#include "tsse_sym_pmd.h"
++
++#define METABUF_POOL_CACHE_SIZE 512
++
++static void tsse_queue_delete(struct tsse_qpair_ring *ring)
++{
++	const struct rte_memzone *mz;
++	int status = 0;
++
++	if (ring == NULL) {
++		TSSE_LOG_DEBUG("Invalid ring");
++		return;
++	}
++
++	mz = rte_memzone_lookup((char *)ring->memz_name);
++	if (mz != NULL) {
++		status = rte_memzone_free(mz);
++		if (status != 0)
++			TSSE_LOG_ERR("Error %d on freeing queue %s", status,
++				     ring->memz_name);
++	}
++}
++
++static int tsse_queue_create(struct tsse_cryptodev_private *tsse_dev,
++			     struct tsse_qpair_ring *ring, uint32_t size)
++{
++	const struct rte_memzone *ring_mz;
++	uint32_t align_size = TSSE_MIN_RING_SZ;
++
++	// align size up to power of 2
++	while (align_size <= TSSE_MAX_RING_SZ) {
++		if (align_size >= size) {
++			break;
++		}
++		align_size <<= 1u;
++	}
++
++	if (align_size > TSSE_MAX_RING_SZ) {
++		TSSE_LOG_ERR(
++			"Ring size is too big: size=0x%x, align_size=0x%x, max_ring_size=0x%x",
++			size, align_size, TSSE_MAX_RING_SZ);
++		return -ENOMEM;
++	}
++
++	if (size != align_size) {
++		TSSE_LOG_DEBUG("Align ring size 0x%x to 0x%x", size,
++			       align_size);
++		size = align_size;
++	}
++
++	// use accelerator dev numa node, but not the numa specified by user,for hight throughput
++	ring_mz = rte_memzone_reserve_aligned(
++		ring->memz_name, size, tsse_dev->pci_dev->device.numa_node,
++		RTE_MEMZONE_IOVA_CONTIG, size);
++
++	if (ring_mz == NULL) {
++		TSSE_LOG_ERR("Failed to allocate ring memzone, size(%u)", size);
++		return -ENOMEM;
++	}
++
++	ring->base_addr = (char *)ring_mz->addr;
++	ring->base_phys = ring_mz->iova;
++
++	ring->size_mask = size - 1;
++	ring->head = 0;
++	ring->tail = 0;
++	ring->size = size;
++
++	if ((ring->base_phys & ring->size_mask) != 0) {
++		TSSE_LOG_ERR("Ring %s: iova=0x%" PRIx64
++			     " is not aligned to 0x%x",
++			     ring->memz_name, ring->base_phys, size);
++		rte_memzone_free(ring_mz);
++		return -EFAULT;
++	}
++
++	TSSE_LOG_DEBUG(
++		"RING: Name=%s size=0x%x size_mask=0x%x addr=%p iova=0x%" PRIx64,
++		ring->memz_name, ring->size, ring->size_mask, ring->base_addr,
++		ring->base_phys);
++
++	return 0;
++}
++
++static inline void tsse_cookie_tx_big(struct tsse_hw_cpt_tx_desc_hdr *hdr)
++{
++	if (hdr->cmd_id == TSSE_HW_CPT_CMD_ASYM_SM2)
++		TSSE_HW_CPT_TX_SM2_COOKIE1_SET(hdr,
++					       TSSE_CPT_COOKIE1_BIT_TX_SPACE);
++	else
++		TSSE_HW_CPT_TX_COOKIE1_SET(hdr, TSSE_CPT_COOKIE1_BIT_TX_SPACE);
++}
++
++static inline void tsse_tx_add_dummy_desc(struct tsse_qpair *qpair)
++{
++	struct tsse_qpair_ring *tx_q = &(qpair->tx_q);
++	struct tsse_hw_cpt_tx_desc_hdr *hdr =
++		(struct tsse_hw_cpt_tx_desc_hdr *)((uint8_t *)tx_q->base_addr +
++						   tx_q->tail);
++
++	/*mark 'the previous descriptor with dummy' as big*/
++	tsse_cookie_tx_big((
++		struct tsse_hw_cpt_tx_desc_hdr *)((uint8_t *)hdr -
++						  TSSE_HW_CPT_SMALL_TX_DESC_SZ));
++
++	TSSE_DP_HEXDUMP_DEBUG("tsse_tx_desc with dummy:",
++			      (uint8_t *)hdr - TSSE_HW_CPT_SMALL_TX_DESC_SZ,
++			      16);
++
++	/*dummy descriptor*/
++	memset(hdr, 0, 32);
++	tx_q->tail = (tx_q->tail + TSSE_HW_CPT_SMALL_TX_DESC_SZ) &
++		     tx_q->size_mask;
++	qpair->enqueued++;
++	qpair->stats.dummy_count++;
++}
++#if 0
++static void tsse_copy_cookie(struct tsse_cookie *dst, struct tsse_cookie *src)
++{
++	dst->chain_op = src->chain_op;
++	dst->cmd_id = src->cmd_id;
++	dst->chain_cmd_id_next = src->chain_cmd_id_next;
++}
++#endif
++static void tsse_reset_cookie(void *op_cookies, struct tsse_qpair *qp)
++{
++	struct tsse_cookie *cookie = op_cookies;
++
++	memset(cookie, 0, sizeof(struct tsse_cookie) - 128);
++	cookie->output1_phys_addr = rte_mempool_virt2iova(cookie) +
++			offsetof(struct tsse_cookie, output1);
++	cookie->qp = qp;
++}
++
++static int tsse_enqueue_op_to_ring(void *qp, void *ops, struct tsse_cookie *ocookie)
++{
++	struct tsse_qpair *tsse_qp = (struct tsse_qpair *)qp;
++	struct tsse_qpair_ring *tx_q = &(tsse_qp->tx_q);
++	int ret;
++	uint8_t *base_addr = tx_q->base_addr;
++	uint32_t tail = tx_q->tail;
++	struct tsse_cookie *cookie = ocookie;
++	uint32_t send_size = 0;
++    if (ocookie == NULL) {
++        ret = rte_mempool_get(tsse_qp->op_cookie_pool, (void **)&cookie);
++        if (ret != 0) {
++            TSSE_LOG_ERR("get cookie from mempool fail[%d]", ret);
++            tsse_qp->stats.enqueue_err_count++;
++            return ret;
++        }
++        tsse_reset_cookie(cookie, tsse_qp);
++        cookie->seq = tsse_qp->reorder_enq_idx;
++    }
++	ret = tsse_sym_send_desc(ops, cookie, base_addr + tail, &send_size);
++	if (ret != 0) {
++		tsse_qp->stats.enqueue_err_count++;
++		TSSE_LOG_ERR("tsse_sym_send_desc fail");
++		rte_mempool_put(tsse_qp->op_cookie_pool, cookie);
++		return ret;
++	}
++	if (ocookie == NULL) {
++		tsse_qp->reorder_enq_idx++;
++	}
++	TSSE_DP_HEXDUMP_DEBUG("tsse_tx_desc:", base_addr + tail, send_size);
++	tail = (tail + send_size) & tx_q->size_mask;
++	tx_q->tail = tail;
++	tsse_qp->enqueued += (send_size > 256 ? 2 : 1);
++	tsse_qp->stats.enqueued_count++;
++	return 0;
++}
++
++static void tsse_enqueue_op_to_hw(void *qp)
++{
++	struct tsse_qpair *tsse_qp = (struct tsse_qpair *)qp;
++
++	if ((tsse_qp->tx_q.tail & TSSE_HW_CPT_BIG_TX_DESC_MSK) != 0)
++		tsse_tx_add_dummy_desc(tsse_qp);
++
++	TSSE_send_req(tsse_qp->mmap_bar_addr, tsse_qp->tx_q.tail);
++}
++
++static uint16_t tsse_enqueue_op_burst(void *qp, void **ops, void **cookie, uint16_t nb_ops)
++{
++	struct tsse_qpair *tsse_qp = (struct tsse_qpair *)qp;
++	uint16_t nb_ops_sent = 0;
++	int ret;
++	uint16_t nb_ops_possible = RTE_ALIGN_CEIL(nb_ops, 2); // dummy needs to be added when the number is odd
++	if (unlikely(nb_ops == 0)) {
++		return 0;
++	}
++	uint32_t inflights = tsse_qp->enqueued - tsse_qp->dequeued;
++	uint32_t left = RTE_ALIGN_FLOOR(tsse_qp->max_inflights - inflights, 2); // even number to reduce dummy
++	if (nb_ops_possible > left) {
++		nb_ops_possible = left;
++	}
++	if (nb_ops_possible > nb_ops) {
++		nb_ops_possible = nb_ops;
++	}
++	if (cookie == NULL) {
++		uint64_t reorder_inflight = tsse_qp->reorder_enq_idx - tsse_qp->reorder_deq_idx;
++		uint32_t reorder_free = (reorder_inflight < tsse_qp->reorder_size)
++					? (tsse_qp->reorder_size - (uint32_t)reorder_inflight)
++					: 0;
++		if (nb_ops_possible > reorder_free) {
++			nb_ops_possible = reorder_free;
++		}
++	}
++	if (nb_ops_possible == 0) {
++		return 0;
++	}
++	while (nb_ops_sent < nb_ops_possible) {
++		ret = tsse_enqueue_op_to_ring(tsse_qp, *ops, cookie == NULL ? NULL : *cookie);
++		if (ret != 0) {
++			break;
++		}
++		ops++;
++        if (cookie) {
++            cookie++;
++        }
++		nb_ops_sent++;
++	}
++	tsse_enqueue_op_to_hw(tsse_qp);
++	return nb_ops_sent;
++}
++
++static int tsse_chain_do_next(struct tsse_cookie *cookie)
++{	
++	int ret;
++	struct tsse_chain_elt *chain_elt = NULL;
++	ret = rte_mempool_get(cookie->qp->chain_pool, (void **)&chain_elt);
++	if (ret != 0) {
++		TSSE_LOG_ERR("get chain elt from mempool fail[%d]", ret);
++		return ret;
++	}
++    cookie->chain_op = TSSE_CHAIN_END;
++	chain_elt->cookie = cookie;
++	ret = rte_ring_enqueue(cookie->qp->chain_ring, (void *)chain_elt);
++	if (ret != 0) {
++		TSSE_LOG_ERR("rte_ring_enqueue fail[%d]", ret);
++		rte_mempool_put(cookie->qp->chain_pool, chain_elt);
++		return -EFAULT;
++	}
++	return 0;
++}
++
++static int tsse_rx_sym_process(struct tsse_cookie *cookie, void *rx_desc_base)
++{
++	struct rte_crypto_op *op = cookie->op;
++	uint8_t need_verify = 0;
++	struct tsse_sym_session *session = CRYPTODEV_GET_SYM_SESS_PRIV(op->sym->session);
++	if (((struct tsse_hw_sym_rx_desc *)rx_desc_base)->status != TSSE_HW_SYM_STATUS_OK) {
++		op->status = RTE_CRYPTO_OP_STATUS_ERROR;
++		cookie->qp->stats.dequeue_err_count++;
++		return 1;
++	}
++
++	if ((cookie->chain_op == TSSE_CHAIN_DO_AUTH) || (cookie->chain_op == TSSE_CHAIN_DO_CIPHER)) {
++		if (cookie->chain_op == TSSE_CHAIN_DO_AUTH) {
++			if (session->auth_op == RTE_CRYPTO_AUTH_OP_VERIFY) {
++				if (memcmp(cookie->output1, op->sym->auth.digest.data, session->digest_length) != 0) {
++					op->status = RTE_CRYPTO_OP_STATUS_AUTH_FAILED;
++					return 1;
++				}
++			} else {
++				memcpy(op->sym->auth.digest.data, cookie->output1, session->digest_length);
++			}
++		}
++		/* do chain next */
++		if (tsse_chain_do_next(cookie) != 0) {
++			op->status = RTE_CRYPTO_OP_STATUS_ERROR;
++            cookie->qp->stats.chain_next_err_count++;
++			return 1;
++		}
++		return 0;
++	}
++	if (cookie->chain_op == TSSE_CHAIN_END) {
++		/* finish chain */
++		op->status = RTE_CRYPTO_OP_STATUS_SUCCESS;
++		if ((cookie->chain_cmd_id_next == TSSE_HW_CPT_CMD_AUTH) ||
++			(cookie->chain_cmd_id_next == TSSE_HW_CPT_CMD_GM_AUTH)) {
++			if (session->auth_op == RTE_CRYPTO_AUTH_OP_VERIFY) {
++				if (memcmp(cookie->output1, op->sym->auth.digest.data, session->digest_length) != 0) {
++					op->status = RTE_CRYPTO_OP_STATUS_AUTH_FAILED;
++					return 1;
++				}
++			} else {
++				memcpy(op->sym->auth.digest.data, cookie->output1, session->digest_length);
++			}
++		}
++		return 1;
++	}
++	op->status = RTE_CRYPTO_OP_STATUS_SUCCESS;
++	if (session->is_auth || session->is_aead) {
++		uint8_t digest_offset = 0;
++		if ((session->is_cipher) && (cookie->chain_op == TSSE_CHAIN_START)) {
++			digest_offset = TSSE_HW_CPT_AES_IV_SZ;
++		}
++
++		if (session->is_aead) {
++			uint32_t i;
++			for (i = 0; i < 16; i++) {
++				cookie->output1[i] = cookie->output1[i] ^ cookie->output1[16 + i];
++			}
++			if (session->aead_op == RTE_CRYPTO_AEAD_OP_DECRYPT) {
++				need_verify = 1;
++			}
++		} else {
++			if (session->auth_op == RTE_CRYPTO_AUTH_OP_VERIFY) {
++				need_verify = 1;
++			}
++		}	
++
++		if (need_verify) {
++			if (session->is_auth) {
++				if (memcmp(cookie->output1 + digest_offset, op->sym->auth.digest.data, session->digest_length) != 0) {
++					op->status = RTE_CRYPTO_OP_STATUS_AUTH_FAILED;
++				}
++			} else if (session->is_aead) {
++				if (memcmp(cookie->output1 + digest_offset, op->sym->aead.digest.data, session->digest_length) != 0) {
++					op->status = RTE_CRYPTO_OP_STATUS_AUTH_FAILED;
++				}
++			}
++		} else {
++			if (session->is_auth)
++				memcpy(op->sym->auth.digest.data, cookie->output1 + digest_offset, session->digest_length);
++			else if (session->is_aead) 
++				memcpy(op->sym->aead.digest.data, cookie->output1 + digest_offset, session->digest_length);
++		}
++	}
++	return 1;
++}
++
++static void tsse_rx_process(void *arg1 __rte_unused, void *arg2,  void *arg3, void *rx_desc_base)
++{
++	struct tsse_qpair *tsse_qp = arg2;
++	struct tsse_cookie *cookie = NULL;
++	uint8_t cmd_id = TSSE_CPT_CMD_IN_RX_DESC(rx_desc_base);
++	int processed = 0;
++
++	TSSE_DP_HEXDUMP_DEBUG("tsse_rx_desc:", rx_desc_base, TSSE_HW_CPT_RX_DESC_SZ);
++	cookie = *(struct tsse_cookie **)TSSE_CPT_SESS_IN_RX_DESC(rx_desc_base);
++	if (cmd_id <
++	    TSSE_HW_CPT_CMD_ASYM_SM2) { // sym : cipher/hash/gcm/chianed-cipher
++		if (tsse_rx_sym_process(cookie, rx_desc_base)) {
++			tsse_qp->reorder_ring[cookie->seq & tsse_qp->reorder_mask] = cookie->op;
++			processed++;
++            rte_mempool_put(tsse_qp->op_cookie_pool, cookie);
++		}
++	}
++	tsse_qp->dequeued += (TSSE_CPT_IS_BIG_TX_BY_RX(rx_desc_base) ? 2 : 1);
++	*(int *)arg3 += processed;
++}
++
++static void tsse_chain_next_post(struct tsse_qpair *tsse_qp)
++{
++    uint32_t count = rte_ring_count(tsse_qp->chain_ring);
++    if (count == 0) {
++        return;
++    }
++    uint32_t post_count = RTE_ALIGN_FLOOR(count, 2);
++    if (post_count == 0) {
++        post_count = count;
++    }
++    struct tsse_chain_elt *elts[TSSE_CHAIN_POST_SIZE] = {0};
++    void *enqueue_ops[TSSE_CHAIN_POST_SIZE] = {0};
++    void *cookie[TSSE_CHAIN_POST_SIZE] = {0};
++    uint32_t proc = 0;
++    while (proc < post_count) {
++        uint32_t left = post_count - proc;
++        uint32_t this = left > TSSE_CHAIN_POST_SIZE ? TSSE_CHAIN_POST_SIZE : left;
++        uint32_t actual = rte_ring_dequeue_bulk(tsse_qp->chain_ring, (void **)elts, this, NULL);
++        if (actual == 0) {
++            return;
++        }
++        uint32_t i;
++        for (i = 0; i < actual; i++) {
++            enqueue_ops[i] = elts[i]->cookie->op;
++            cookie[i] = elts[i]->cookie;
++        }
++        uint16_t enqueue_cn = tsse_enqueue_op_burst((void *)tsse_qp, (void **)enqueue_ops, (void **)cookie, actual);
++        if (enqueue_cn > 0) {
++            rte_mempool_put_bulk(tsse_qp->chain_pool, (void **)elts, enqueue_cn);
++        }
++        if (enqueue_cn < actual) {
++            rte_ring_enqueue_bulk(tsse_qp->chain_ring, (void **)&elts[enqueue_cn], actual - enqueue_cn, NULL);
++            return;
++        }
++        proc += actual;
++    }
++    return;
++}
++
++static uint16_t tsse_dequeue_op_burst(void *qp, void **ops, uint16_t nb_ops)
++{
++	struct tsse_qpair *tsse_qp = (struct tsse_qpair *)qp;
++	struct tsse_qpair_ring *rx_q = &(tsse_qp->rx_q);
++	uint32_t op_resp_counter = 0;
++	int processed = 0;
++	uint16_t out_cnt = 0;
++	uint32_t rx_budget = nb_ops > 64 ? nb_ops : 64;
++	struct tsse_ring_info rx_info;
++
++	rx_info.reg_base = tsse_qp->mmap_bar_addr;
++	rx_info.queue_base = rx_q->base_addr;
++	rx_info.head = rx_q->head;
++	rx_info.mask = rx_q->size_mask;
++	op_resp_counter = TSSE_get_resp(&rx_info, rx_budget, tsse_rx_process, NULL, (void *)tsse_qp, (void *)&processed);
++	if (op_resp_counter) {
++		rx_q->head = (rx_q->head + op_resp_counter * TSSE_HW_CPT_RX_DESC_SZ) &
++			     rx_q->size_mask;
++		tsse_qp->stats.dequeued_count += op_resp_counter;
++        tsse_chain_next_post(tsse_qp);
++	}
++
++	while (out_cnt < nb_ops &&
++	       tsse_qp->reorder_deq_idx != tsse_qp->reorder_enq_idx) {
++		uint32_t slot = (uint32_t)(tsse_qp->reorder_deq_idx & tsse_qp->reorder_mask);
++		void *done_op = tsse_qp->reorder_ring[slot];
++		if (done_op == NULL)
++			break;
++		tsse_qp->reorder_ring[slot] = NULL;
++		ops[out_cnt++] = done_op;
++		tsse_qp->reorder_deq_idx++;
++	}
++
++	TSSE_LOG_DP_DEBUG("Dequeue burst: ops=%u processed %u out %u", op_resp_counter, processed, out_cnt);
++
++	return out_cnt;
++}
++
++int tsse_qp_setup(struct rte_cryptodev *dev, uint16_t qp_id,
++		  const struct rte_cryptodev_qp_conf *qp_conf, int socket_id)
++{
++	struct tsse_cryptodev_private *tsse_dev = dev->data->dev_private;
++	struct tsse_qpair *qp;
++	struct tsse_hw_qp hw_qp;
++	uint32_t size;
++	char op_cookie_pool_name[RTE_RING_NAMESIZE] = {0};
++	char chain_pool_name[RTE_RING_NAMESIZE] = {0};
++	char chain_ring_name[RTE_RING_NAMESIZE] = {0};
++	/* 1. Check descriptors number range */
++	if ((qp_conf->nb_descriptors > TSSE_MAX_DESC)) {
++		TSSE_LOG_ERR("Can't create qp for %u descriptors",
++			     qp_conf->nb_descriptors);
++		return -EINVAL;
++	}
++
++	/* 2. Allocate the queue pair data structure. */
++	qp = rte_zmalloc_socket("tsse PMD qp metadata", sizeof(*qp),
++				RTE_CACHE_LINE_SIZE, socket_id);
++	if (qp == NULL) {
++		TSSE_LOG_ERR("Failed to alloc mem for qp struct");
++		return -ENOMEM;
++	}
++
++	qp->hw_qp_id = qp_id;
++	if (tsse_dev->pci_dev->id.device_id == TSSE_PF_DEVICE_ID) {
++		qp->mmap_bar_addr = TSSE_pf_qpair_reg_base(
++			tsse_dev->pci_dev->mem_resource[2].addr, qp->hw_qp_id);
++	} else {
++		qp->mmap_bar_addr = TSSE_vf_qpair_reg_base(
++			tsse_dev->pci_dev->mem_resource[2].addr, qp->hw_qp_id);
++	}
++	qp->nb_descriptors = qp_conf->nb_descriptors;
++
++	/* Reserve 2x HW descriptor capacity (up to TSSE_MAX_DESC) so 2-slot big
++	 * descriptors and alignment dummy descriptors never cause partial enqueue
++	 * when upper layers (e.g. VPP) track inflight ops up to nb_descriptors. */
++	uint32_t hw_desc_cap = qp->nb_descriptors * 2;
++	if (hw_desc_cap > TSSE_MAX_DESC) {
++		hw_desc_cap = TSSE_MAX_DESC;
++	}
++	qp->max_inflights = hw_desc_cap + 2;
++
++	snprintf(qp->tx_q.memz_name, sizeof(qp->tx_q.memz_name),
++		 "%s_%d_%s_%d_%d_%s", dev->data->name, dev->data->dev_id, "qp",
++		 qp_id, 0, "mem");
++
++	qp->enqueued = qp->dequeued = 0;
++
++	/* 3. Create Tx queue. */
++	size = qp->max_inflights * TSSE_HW_CPT_SMALL_TX_DESC_SZ;
++	if (tsse_queue_create(tsse_dev, &(qp->tx_q), size) != 0) {
++		TSSE_LOG_ERR("Tx %s create failed ", qp->tx_q.memz_name);
++		goto create_err;
++	}
++	qp->cookie_num = RTE_ALIGN_CEIL(qp->max_inflights, 128);
++	snprintf(qp->rx_q.memz_name, sizeof(qp->tx_q.memz_name),
++		 "%s_%d_%s_%d_%d_%s", dev->data->name, dev->data->dev_id, "qp",
++		 qp_id, 1, "mem");
++
++	/* 4. Create Rx queue. */
++	size = qp->max_inflights * TSSE_HW_CPT_RX_DESC_SZ;
++	if (tsse_queue_create(tsse_dev, &(qp->rx_q), size) != 0) {
++		TSSE_LOG_ERR("Rx ring %s create failed ", qp->rx_q.memz_name);
++		tsse_queue_delete(&(qp->tx_q));
++		goto create_err;
++	}
++
++	memset(qp->rx_q.base_addr, 0x7F, qp->rx_q.size);
++
++	/*hardward determines that the usedring is nearly full, when there are only one entry space left*/
++	qp->max_inflights -= 2;
++
++	/* Setup cookie */
++	snprintf(op_cookie_pool_name, RTE_RING_NAMESIZE, "%s%u_cks_%hu",
++		dev->data->name, dev->data->dev_id, qp_id);
++	TSSE_LOG_DEBUG("cookiepool: %s", op_cookie_pool_name);
++	qp->op_cookie_pool = rte_mempool_create(op_cookie_pool_name,
++			qp->cookie_num, sizeof(struct tsse_cookie), RTE_CACHE_LINE_SIZE, 0,
++			NULL, NULL, NULL, NULL,
++			socket_id,
++			0);
++	if (!qp->op_cookie_pool) {
++		TSSE_LOG_ERR("tsse PMD Cannot create cookie mempool");
++		tsse_queue_delete(&(qp->tx_q));
++		tsse_queue_delete(&(qp->rx_q));
++		goto create_err;
++	}
++
++	/* Setup chain */
++	snprintf(chain_pool_name, RTE_RING_NAMESIZE, "%s%u_chn_%hu",
++		dev->data->name, dev->data->dev_id, qp_id);
++	TSSE_LOG_DEBUG("chain pool: %s", chain_pool_name);
++	qp->chain_pool = rte_mempool_create(chain_pool_name,
++			qp->cookie_num, sizeof(struct tsse_chain_elt), RTE_CACHE_LINE_SIZE, 0,
++			NULL, NULL, NULL, NULL,
++			socket_id,
++			0);
++	if (!qp->chain_pool) {
++		TSSE_LOG_ERR("tsse PMD Cannot create chain mempool");
++		tsse_queue_delete(&(qp->tx_q));
++		tsse_queue_delete(&(qp->rx_q));
++		goto create_err;
++	}
++	snprintf(chain_ring_name, RTE_RING_NAMESIZE, "%s%u_rng_%hu",
++		dev->data->name, dev->data->dev_id, qp_id);
++	qp->chain_ring = rte_ring_create(chain_ring_name, rte_align32pow2(qp->cookie_num), socket_id, RING_F_SP_ENQ | RING_F_SC_DEQ);
++	if (!qp->chain_ring) {
++		TSSE_LOG_ERR("tsse PMD Cannot create chain ring");
++		tsse_queue_delete(&(qp->tx_q));
++		tsse_queue_delete(&(qp->rx_q));
++		goto create_err;
++	}
++	qp->reorder_size = rte_align32pow2(qp->cookie_num * 2);
++	qp->reorder_mask = qp->reorder_size - 1;
++	qp->reorder_enq_idx = 0;
++	qp->reorder_deq_idx = 0;
++	qp->reorder_ring = rte_zmalloc_socket("tsse PMD reorder ring",
++					      qp->reorder_size * sizeof(void *),
++					      RTE_CACHE_LINE_SIZE, socket_id);
++	if (!qp->reorder_ring) {
++		TSSE_LOG_ERR("tsse PMD Cannot create reorder ring");
++		tsse_queue_delete(&(qp->tx_q));
++		tsse_queue_delete(&(qp->rx_q));
++		goto create_err;
++	}
++	/* 5. Initialize qp */
++	hw_qp.qp_addr = qp->mmap_bar_addr;
++	hw_qp.tx_q.ring_addr = qp->mmap_bar_addr;
++	hw_qp.tx_q.base_phys = qp->tx_q.base_phys;
++	hw_qp.tx_q.head = qp->tx_q.head;
++	hw_qp.tx_q.tail = qp->tx_q.tail;
++	hw_qp.tx_q.size = qp->tx_q.size;
++	hw_qp.rx_q.ring_addr = qp->mmap_bar_addr;
++	hw_qp.rx_q.base_phys = qp->rx_q.base_phys;
++	hw_qp.rx_q.head = qp->rx_q.head;
++	hw_qp.rx_q.tail = qp->rx_q.tail;
++	hw_qp.rx_q.size = qp->rx_q.size;
++	TSSE_hw_stop_qpair(hw_qp.qp_addr);
++	if (tsse_dev->pci_dev->id.device_id == TSSE_PF_DEVICE_ID) {
++		if (TSSE_qpair_reset(hw_qp.qp_addr)) {
++        	return -EFAULT;
++		}
++	}
++	TSSE_hw_init_qpair(&hw_qp);
++	/* disable pasid first */
++	TSSE_pasid_disable(hw_qp.qp_addr);
++
++	dev->data->queue_pairs[qp_id] = qp;
++	return 0;
++create_err:
++	if (qp) {
++		if (qp->op_cookie_pool) {
++			rte_mempool_free(qp->op_cookie_pool);
++		}
++		if (qp->chain_pool) {
++			rte_mempool_free(qp->chain_pool);
++		}
++		if (qp->chain_ring) {
++			rte_ring_free(qp->chain_ring);
++		}
++		if (qp->reorder_ring) {
++			rte_free(qp->reorder_ring);
++		}
++		rte_free(qp);
++	}
++
++	return -EFAULT;
++}
++
++int tsse_qp_release(struct rte_cryptodev *dev, uint16_t qp_id)
++{
++	struct tsse_qpair *qp;
++	qp = (struct tsse_qpair *)dev->data->queue_pairs[qp_id];
++
++	/* Don't free memory if there are still responses to be processed */
++	if ((qp->enqueued - qp->dequeued) == 0) {
++		tsse_queue_delete(&(qp->tx_q));
++		tsse_queue_delete(&(qp->rx_q));
++	} else {
++		return -EAGAIN;
++	}
++
++	TSSE_hw_stop_qpair(qp->mmap_bar_addr);
++	rte_mempool_free(qp->op_cookie_pool);
++	rte_mempool_free(qp->chain_pool);
++	rte_ring_free(qp->chain_ring);
++	rte_free(qp->reorder_ring);
++	rte_free(qp);
++	dev->data->queue_pairs[qp_id] = NULL;
++
++	return 0;
++}
++
++uint16_t tsse_crypto_enqueue_burst(void *qp, struct rte_crypto_op **ops,
++				   uint16_t nb_ops)
++{	uint16_t ret = 0;
++	struct tsse_qpair *tsse_qp = (struct tsse_qpair *)qp;
++
++	rte_spinlock_lock(&tsse_qp->tx_q_lock);
++	ret = tsse_enqueue_op_burst(qp, (void **)ops, NULL, nb_ops);
++	rte_spinlock_unlock(&tsse_qp->tx_q_lock);
++	return ret;
++}
++
++uint16_t tsse_crypto_dequeue_burst(void *qp, struct rte_crypto_op **ops,
++				   uint16_t nb_ops)
++{
++	return tsse_dequeue_op_burst(qp, (void **)ops, nb_ops);
++}
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_qp.h dpdk-26.07/drivers/crypto/tsse/tsse_crypto_qp.h
+--- a/drivers/crypto/tsse/tsse_crypto_qp.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_qp.h	2026-12-19 18:40:09.447840981 +0800
+@@ -0,0 +1,124 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#ifndef _TSSE_CRYPTO_DEV_QP_H_
++#define _TSSE_CRYPTO_DEV_QP_H_
++
++#include <stdint.h>
++
++#include <rte_memzone.h>
++#include <cryptodev_pmd.h>
++#include <rte_crypto.h>
++#include <rte_spinlock.h>
++
++#include "tsse_hw/tsse_qp.h"
++
++#include "tsse_crypto_desc.h"
++#include "tsse_crypto_cap.h"
++#include "tsse_crypto_dev.h"
++#include "tsse_crypto_session.h"
++#include "tsse_crypto_ops.h"
++
++#define TSSE_MAX_DESC 4096
++#define TSSE_MIN_DESC 128
++
++#define TSSE_MIN_RING_SZ 0x40
++#define TSSE_MAX_RING_SZ 0x400000
++
++#define TSSE_CHAIN_POST_SIZE 32
++
++struct tsse_common_stats {
++	uint64_t enqueued_count;
++	/**< Count of all operations enqueued */
++	uint64_t dequeued_count;
++	/**< Count of all operations dequeued */
++
++	uint64_t enqueue_err_count;
++	/**< Total error count on operations enqueued */
++	uint64_t dequeue_err_count;
++	/**< Total error count on operations dequeued */
++	uint64_t threshold_hit_count;
++	/**< Total number of times min qp threshold condition was fulfilled */
++	uint64_t chain_next_err_count;
++	uint64_t dummy_count;
++};
++
++/**
++ * Structure associated with each queue.
++ */
++struct tsse_qpair_ring {
++	char memz_name[RTE_MEMZONE_NAMESIZE];
++	void *base_addr; /* Base address */
++	rte_iova_t base_phys; /* Queue physical address */
++	uint32_t head;
++	uint32_t tail;
++	uint32_t size;
++	uint32_t size_mask;
++};
++
++struct tsse_qpair {
++	void *mmap_bar_addr;
++	rte_spinlock_t tx_q_lock;
++	struct tsse_qpair_ring tx_q;
++	struct tsse_qpair_ring rx_q;
++	struct tsse_common_stats stats;
++	uint64_t enqueued;
++	uint64_t dequeued;
++	uint32_t nb_descriptors;
++	uint32_t max_inflights;
++	uint32_t min_enq_burst_threshold;
++	uint32_t hw_qp_id;
++    uint32_t cookie_num;
++    struct rte_mempool *op_cookie_pool;
++	struct rte_mempool *chain_pool;
++	struct rte_ring *chain_ring;
++	void **reorder_ring;
++	uint32_t reorder_size;
++	uint32_t reorder_mask;
++	uint64_t reorder_enq_idx;
++	uint64_t reorder_deq_idx;
++} __rte_cache_aligned;
++
++enum tsse_chain_op {
++	TSSE_CHAIN_START = 0,
++	TSSE_CHAIN_DO_CIPHER,
++	TSSE_CHAIN_DO_AUTH,
++	TSSE_CHAIN_END	
++};
++
++struct tsse_cookie {
++	uint64_t seq;
++	void *op;
++    phys_addr_t output1_phys_addr;
++	struct tsse_qpair *qp;
++	enum tsse_chain_op chain_op;
++	uint8_t cmd_id;
++	uint8_t chain_cmd_id_next;
++	uint8_t output1[128];
++};
++
++struct tsse_chain_elt {
++	struct tsse_cookie *cookie;
++};
++
++int tsse_qp_setup(struct rte_cryptodev *dev, uint16_t queue_pair_id,
++		  const struct rte_cryptodev_qp_conf *qp_conf, int socket_id);
++
++int tsse_qp_release(struct rte_cryptodev *dev, uint16_t queue_pair_id);
++
++uint16_t tsse_crypto_enqueue_burst(void *qp, struct rte_crypto_op **ops,
++				   uint16_t nb_ops);
++
++uint16_t tsse_crypto_dequeue_burst(void *qp, struct rte_crypto_op **ops,
++				   uint16_t nb_ops);
++
++static __rte_always_inline int
++tsse_get_max_qp_num(struct tsse_cryptodev_private *tsse_dev)
++{
++	if (tsse_dev->pci_dev->id.device_id == TSSE_PF_DEVICE_ID)
++		return TSSE_PF_MAX_QPAIR_NUM;
++	else
++		return TSSE_VF_MAX_QPAIR_NUM;
++}
++
++#endif /* _TSSE_CRYPTO_DEV_QP_H_ */
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_crypto_session.h dpdk-26.07/drivers/crypto/tsse/tsse_crypto_session.h
+--- a/drivers/crypto/tsse/tsse_crypto_session.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_crypto_session.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,76 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#ifndef _TSSE_CRYPTO_SESSION_H_
++#define _TSSE_CRYPTO_SESSION_H_
++
++#include <stdint.h>
++
++#include <rte_crypto.h>
++#include <rte_crypto_sym.h>
++#include "tsse_crypto_desc.h"
++#include "tsse_crypto_dev.h"
++#include "tsse_crypto_cap.h"
++#include "tsse_hw/tsse_hw.h"
++#include "tsse_crypto_ops.h"
++#include "tsse_crypto_qp.h"
++#include "tsse_crypto_log.h"
++
++#define AES_KEYSIZE_128 16
++#define AES_KEYSIZE_192 24
++#define AES_KEYSIZE_256 32
++#define SM4_KEY_SIZE AES_KEYSIZE_128
++
++enum tsse_cmd_id {
++	TSSE_CMD_CIPHER = 0,
++	TSSE_CMD_AUTH = 1,
++	TSSE_CMD_CIPHER_HASH = 2,
++	TSSE_CMD_HASH_CIPHER = 3,
++};
++
++enum tsse_cipher_algo {
++	TSSE_CIPHER_ALGO_AES128 = 0,
++	TSSE_CIPHER_ALGO_AES192 = 1,
++	TSSE_CIPHER_ALGO_AES256 = 2,
++	TSSE_CIPHER_ALGO_SM4 = 3,
++};
++
++
++struct tsse_sym_session {
++	struct tsse_hw_cpt_tx_desc_hdr tx_desc_hdr;
++	uint8_t key[TSSE_HW_CPT_MAX_KEY_SZ];
++	uint16_t key_len;
++	uint8_t aad_len;
++	uint8_t is_cipher;
++	uint8_t is_aead;
++	uint8_t is_auth;
++	struct {
++		uint16_t offset;
++		uint16_t length;
++	} cipher_iv;
++	struct {
++		uint16_t offset;
++		uint16_t length;
++	} auth_iv;
++	enum rte_crypto_auth_operation auth_op;
++	enum rte_crypto_aead_operation aead_op;
++	// enum rte_crypto_cipher_algorithm cipher_algo;
++	// enum rte_crypto_cipher_operation cipher_op;
++	// enum rte_crypto_auth_algorithm auth_algo;
++	
++	uint8_t auth_key[TSSE_HW_CPT_HASH_KEY_SZ];
++	uint16_t auth_key_length;
++	uint16_t digest_length;
++	uint16_t dev_id;
++
++};
++
++struct tsse_asym_session {
++	/* struct tsse_request req_tmpl; */
++	struct rte_crypto_asym_xform xform;
++};
++
++int tsse_sym_config_session(struct rte_cryptodev *dev __rte_unused,
++			    struct rte_crypto_sym_xform *xform,
++			    void *priv_session);
++#endif
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_hw.h dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_hw.h
+--- a/drivers/crypto/tsse/tsse_hw/tsse_hw.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_hw/tsse_hw.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,84 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#ifndef _TSSE_HW_H_
++#define _TSSE_HW_H_
++
++#include <stdint.h>
++
++/*
++ * PF: 64 queue pairs(FPGA->16)
++ * VF: 4 queue pairs(FPGA->1)
++ */
++#define TSSE_PF_MAX_QPAIR_NUM 64
++#define TSSE_VF_MAX_QPAIR_NUM 4
++#define TSSE_PF_BASE_OFFSET 0x5700000U
++#define TSSE_VF_BASE_OFFSET 0x30000U
++/*
++* value
++*/
++#define TSSE_QPAIR_OP_START 0x1
++#define TSSE_QPAIR_OP_STOP 0x10
++#define TSSE_QPAIR_WORKING_MSK 0x1
++#define TSSE_QPAIR_RAS_ERR_MSK 0xF0000000
++#define TSSE_QPAIR_RST_DONE_MSK 0x10
++#define TSSE_QPAIR_RST_ABORT_MSK 0x20
++#define TSSE_QPAIR_RST_RESAULT_MSK 0x30
++#define TSSE_QPAIR_TSKM_L2_INTR_ENG_DONE_MSK 0x2
++#define TSSE_QPAIR_TSKM_L2_INTR_MAG_ERR_MSK 0x1
++#define TSSE_QPAIR_PASID_MSK 0xFFFFF
++#define TSSE_QPAIR_PASID_FMTTYPE_MSK 0xFF000000
++
++/*
++* Address offset
++*/
++#define TSSE_AVAIL_RING_BASE_L 0x0
++#define TSSE_AVAIL_RING_BASE_H 0x4
++#define TSSE_AVAIL_RING_SIZE 0x8
++#define TSSE_AVAIL_RING_RPTR 0xC
++#define TSSE_AVAIL_RING_WPTR 0x10
++#define TSSE_AVAIL_RING_RPTR_SHADOW 0x14
++
++#define TSSE_USED_RING_BASE_L 0x20
++#define TSSE_USED_RING_BASE_H 0x24
++#define TSSE_USED_RING_SIZE 0x28
++#define TSSE_USED_RING_RPTR 0x2C
++#define TSSE_USED_RING_WPTR 0x30
++#define TSSE_USED_RING_WPTR_SHADOW 0x34
++
++#define TSSE_QPAIR_SHADOW_PTR_ENABLE 0x38
++#define TSSE_QPAIR_STATUS 0x44
++#define TSSE_QPAIR_OP 0x48
++#define TSSE_QPAIR_RST_REQ 0x40
++#define TSSE_QPAIR_RST_SOC_ACK 0x50
++#define TSSE_QPAIR_TSKM_L2_INTR_ST 0x800
++#define TSSE_QPAIR_TSKM_L2_INTR_EN 0x804
++#define TSSE_QPAIR_PASID 0x1000
++#define TSSE_QPAIR_ADDR_TYPE 0x1020
++#define TSSE_QPAIR_CREDIT_LIMIT 0x1024
++#define TSSE_QPAIR_CREDIT_LIMIT_UP 0x1028
++#define TSSE_QPAIR_MAX_LOAD_L 0x1030
++#define TSSE_QPAIR_MAX_LOAD_H 0x1034
++
++static inline __attribute__((always_inline)) void
++tsse_write32(uint32_t value, volatile void *addr)
++{
++	__asm__ volatile ("" : : : "memory");
++	*(volatile uint32_t *)addr = value;
++}
++
++static inline __attribute__((always_inline)) uint32_t
++tsse_read32(const volatile void *addr)
++{
++	uint32_t val;
++	val = *(const volatile uint32_t *)addr;
++	__asm__ volatile ("" : : : "memory");
++	return val;
++}
++
++#define TSSE_REG32_W(base, offset, val) \
++	tsse_write32(val, ((uint8_t *)(base) + (offset)))
++
++#define TSSE_REG32_R(base, offset) tsse_read32(((uint8_t *)(base)) + (offset))
++
++#endif /* _TSSE_HW_H_ */
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_pub_func.c dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_pub_func.c
+--- a/drivers/crypto/tsse/tsse_hw/tsse_pub_func.c	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_hw/tsse_pub_func.c	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++
++#include <stdint.h>
++#include <unistd.h>
++
++#include "tsse_pub_func.h"
++
++struct tsse_pub_func {
++    tsse_ms_delay ms_delay;
++};
++
++static void tsse_ms_delay_default(unsigned int ms)
++{
++    (void)usleep(ms * 1000);
++}
++
++struct tsse_pub_func g_tsse_pub_func = {
++    .ms_delay = tsse_ms_delay_default,
++};
++
++void TSSE_set_delay_ms_func(tsse_ms_delay func)
++{
++    g_tsse_pub_func.ms_delay = func;
++}
++
++tsse_ms_delay TSSE_get_delay_ms_func(void)
++{
++    return g_tsse_pub_func.ms_delay;
++}
+\ No newline at end of file
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_pub_func.h dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_pub_func.h
+--- a/drivers/crypto/tsse/tsse_hw/tsse_pub_func.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_hw/tsse_pub_func.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++
++#ifndef _TSSE_PUB_FUNC_H_
++#define _TSSE_PUB_FUNC_H_
++
++typedef void (*tsse_ms_delay)(unsigned int);
++void TSSE_set_delay_ms_func(tsse_ms_delay func);
++tsse_ms_delay TSSE_get_delay_ms_func(void);
++
++#endif
+\ No newline at end of file
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_qp.c dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_qp.c
+--- a/drivers/crypto/tsse/tsse_hw/tsse_qp.c	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_hw/tsse_qp.c	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,209 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#include <assert.h>
++#include <string.h>
++#include <unistd.h>
++#include <errno.h>
++#include <stdio.h>
++
++#include "tsse_hw.h"
++#include "tsse_pub_func.h"
++#include "tsse_qp.h"
++
++#define TSSE_RING_EMPTY_SIG 0x7F7F7F7F
++#define TSSE_RING_EMPTY_SIG_OFF 0x8
++//rx ring: response descriptor size
++#define TSSE_HW_CPT_RX_DESC_SZ 64u
++
++void TSSE_hw_init_tx_ring(struct tsse_hw_ring *tx)
++{
++    TSSE_REG32_W(tx->ring_addr, TSSE_AVAIL_RING_BASE_L,
++		     ((uint64_t)(tx->base_phys)) & (0xfffffffflu));
++	TSSE_REG32_W(tx->ring_addr, TSSE_AVAIL_RING_BASE_H,
++		     ((uint64_t)(tx->base_phys)) >> 32lu);
++	TSSE_REG32_W(tx->ring_addr, TSSE_AVAIL_RING_SIZE, tx->size);
++	TSSE_REG32_W(tx->ring_addr, TSSE_AVAIL_RING_RPTR_SHADOW, tx->head);
++	TSSE_REG32_W(tx->ring_addr, TSSE_AVAIL_RING_WPTR, tx->tail);
++}
++
++void TSSE_hw_init_rx_ring(struct tsse_hw_ring *rx)
++{
++    TSSE_REG32_W(rx->ring_addr, TSSE_USED_RING_BASE_L,
++		     ((uint64_t)(rx->base_phys)) & (0xfffffffflu));
++	TSSE_REG32_W(rx->ring_addr, TSSE_USED_RING_BASE_H,
++		     ((uint64_t)(rx->base_phys)) >> 32lu);
++	TSSE_REG32_W(rx->ring_addr, TSSE_USED_RING_SIZE, rx->size);
++	TSSE_REG32_W(rx->ring_addr, TSSE_USED_RING_WPTR_SHADOW, rx->tail);
++	TSSE_REG32_W(rx->ring_addr, TSSE_QPAIR_SHADOW_PTR_ENABLE, 0x1);
++	TSSE_REG32_W(rx->ring_addr, TSSE_USED_RING_RPTR, rx->head);
++}
++
++int TSSE_hw_stop_qpair(void *qpair_base)
++{
++	uint32_t count = 0;
++
++	while (1) {
++		TSSE_get_delay_ms_func()(1);
++		if (TSSE_REG32_R(qpair_base, TSSE_QPAIR_STATUS) &
++		    TSSE_QPAIR_WORKING_MSK) {
++			if (count == 0)
++				TSSE_REG32_W(qpair_base, TSSE_QPAIR_OP,
++					     TSSE_QPAIR_OP_STOP);
++
++			if (count++ > 10000u) {
++				printf("%s(%d):failed to stop qpair\n", __FUNCTION__, __LINE__);
++				return -EAGAIN;
++			}
++
++			count++;
++		} else {
++			printf("%s(%d):the qpair has stopped\n", __FUNCTION__, __LINE__);
++			break;
++		}
++	}
++
++	return 0;
++}
++
++int TSSE_hw_start_qpair(void *qpair_base)
++{
++    uint32_t count = 0;
++
++	TSSE_REG32_W(qpair_base, TSSE_QPAIR_OP, TSSE_QPAIR_OP_START);
++	while (1) {
++		TSSE_get_delay_ms_func()(1);
++		if (TSSE_REG32_R(qpair_base, TSSE_QPAIR_STATUS) &
++		    TSSE_QPAIR_WORKING_MSK) {
++			printf("%s(%d):the qpair has started\n", __FUNCTION__, __LINE__);
++			break;
++		}
++		if (count++ > 10000u) {
++			printf("%s(%d):failed to start qpair\n", __FUNCTION__, __LINE__);
++			return -EAGAIN;
++		}
++	}
++    return 0;
++}
++
++int TSSE_hw_init_qpair(struct tsse_hw_qp *qpair)
++{
++	void *base = qpair->qp_addr;
++
++    if (TSSE_hw_stop_qpair(base)) {
++        return -EAGAIN;
++    }
++    TSSE_hw_init_tx_ring(&qpair->tx_q);
++    TSSE_hw_init_rx_ring(&qpair->rx_q);
++
++	TSSE_REG32_W(base, TSSE_QPAIR_MAX_LOAD_L, 0x400000u);
++	TSSE_REG32_W(base, TSSE_QPAIR_MAX_LOAD_H, 0x0u);
++
++    // clear int state
++	TSSE_REG32_W(base, TSSE_QPAIR_TSKM_L2_INTR_ST,
++		     (TSSE_QPAIR_TSKM_L2_INTR_ENG_DONE_MSK |
++		      TSSE_QPAIR_TSKM_L2_INTR_MAG_ERR_MSK));
++    // disable int, poll not need int
++	TSSE_REG32_W(base, TSSE_QPAIR_TSKM_L2_INTR_EN, 0);
++    if (TSSE_hw_start_qpair(base)) {
++        return -EAGAIN;
++    }
++
++	return 0;
++}
++
++uint8_t *TSSE_pf_qpair_reg_base(void *bar_addr, int hw_qp_id)
++{
++    return (uint8_t *)bar_addr + (TSSE_PF_BASE_OFFSET + (hw_qp_id << 13));
++}
++
++uint8_t *TSSE_vf_qpair_reg_base(void *bar_addr, int hw_qp_id)
++{
++    return (uint8_t *)bar_addr + (TSSE_VF_BASE_OFFSET + (hw_qp_id << 13));
++}
++
++void TSSE_send_req(void *base, uint32_t tail)
++{
++    TSSE_REG32_W(base, TSSE_AVAIL_RING_WPTR, tail);
++}
++
++uint32_t TSSE_get_resp(struct tsse_ring_info *rx_info, uint32_t n,
++                     poll_cb cb, void *arg1, void *arg2, void *arg3)
++{
++	uint8_t *desc = (uint8_t *)rx_info->queue_base + rx_info->head;
++	uint32_t *empty_sig = (uint32_t *)(desc + TSSE_RING_EMPTY_SIG_OFF);
++	uint32_t op_resp_counter = 0;
++
++	while (*(uint32_t *)empty_sig != TSSE_RING_EMPTY_SIG &&
++	       op_resp_counter != n) {
++        if (cb)
++		    cb(arg1, arg2, arg3, desc);
++        op_resp_counter++;
++
++		*empty_sig = TSSE_RING_EMPTY_SIG;
++		rx_info->head = (rx_info->head + TSSE_HW_CPT_RX_DESC_SZ) & rx_info->mask;
++		desc = (uint8_t *)rx_info->queue_base + rx_info->head;
++		empty_sig = (uint32_t *)(desc + TSSE_RING_EMPTY_SIG_OFF);
++	}
++
++	if (op_resp_counter) {
++		TSSE_REG32_W(rx_info->reg_base, TSSE_USED_RING_RPTR, rx_info->head);
++	}
++
++	return op_resp_counter;
++}
++
++int TSSE_qpair_reset(void *qpair_base)
++{
++    uint32_t loops, done = 0, status = 0;
++
++    TSSE_REG32_W(qpair_base, TSSE_QPAIR_RST_REQ, 1);
++    
++    for (loops = 0; (!done) && (loops < 20); loops++) {
++        TSSE_get_delay_ms_func()(5);
++        status = TSSE_REG32_R(qpair_base, TSSE_QPAIR_STATUS);
++        if ((status & TSSE_QPAIR_RST_RESAULT_MSK) == TSSE_QPAIR_RST_DONE_MSK) {
++            done = 1;
++        } else if ((status & TSSE_QPAIR_RST_RESAULT_MSK) != 0) { // not ongoing(timeout or abort) retry
++            TSSE_REG32_W(qpair_base, TSSE_QPAIR_RST_REQ, 1);
++        }
++    }
++
++    if (!done) {
++        printf("%s(%d):TSSE reset failed.\n", __FUNCTION__, __LINE__);
++        return -EFAULT;
++    }
++
++    return 0;
++}
++
++void TSSE_pasid_enable(void *qpair_base)
++{
++	uint32_t val;
++
++	val = TSSE_REG32_R(qpair_base, TSSE_QPAIR_PASID);
++	val &= ~TSSE_QPAIR_PASID_FMTTYPE_MSK;
++	val |= (0x91000000 & TSSE_QPAIR_PASID_FMTTYPE_MSK);
++
++	TSSE_REG32_W(qpair_base, TSSE_QPAIR_PASID, val);
++}
++
++void TSSE_pasid_disable(void *qpair_base)
++{
++	uint32_t val;
++
++	val = TSSE_REG32_R(qpair_base, TSSE_QPAIR_PASID);
++	val &= ~TSSE_QPAIR_PASID_FMTTYPE_MSK;
++	TSSE_REG32_W(qpair_base, TSSE_QPAIR_PASID, val);
++}
++
++void TSSE_set_pasid(void *qpair_base, uint32_t pasid)
++{
++    uint32_t val;
++
++	val = TSSE_REG32_R(qpair_base, TSSE_QPAIR_PASID);
++	val &= ~TSSE_QPAIR_PASID_MSK;
++	val |= (pasid & TSSE_QPAIR_PASID_MSK);
++
++	TSSE_REG32_W(qpair_base, TSSE_QPAIR_PASID, val);
++}
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_qp.h dpdk-26.07/drivers/crypto/tsse/tsse_hw/tsse_qp.h
+--- a/drivers/crypto/tsse/tsse_hw/tsse_qp.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_hw/tsse_qp.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,100 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#ifndef _TSSE_QP_H_
++#define _TSSE_QP_H_
++
++#include <stdint.h>
++
++/**
++ * Structure associated with each queue.
++ */
++struct tsse_hw_ring {
++	void *ring_addr; /* Base address at bar */
++	uint64_t base_phys; /* Queue physical address or iova */
++	uint32_t head;
++	uint32_t tail;
++	uint32_t size;
++};
++
++struct tsse_hw_qp {
++	void *qp_addr;
++	struct tsse_hw_ring tx_q;
++	struct tsse_hw_ring rx_q;
++};
++
++
++struct tsse_ring_info {
++    void *queue_base; /* queue Base address */
++	void *reg_base;   /* register Base address */
++	uint32_t head;
++	uint32_t tail;
++	uint32_t mask;
++};
++
++typedef void (*poll_cb)(void *arg1, void *arg2, void *arg3, void *desc);
++
++void TSSE_hw_init_rx_ring(struct tsse_hw_ring *rx);
++void TSSE_hw_init_tx_ring(struct tsse_hw_ring *tx);
++
++int TSSE_hw_stop_qpair(void *qpair_base);
++int TSSE_hw_start_qpair(void *qpair_base);
++int TSSE_hw_init_qpair(struct tsse_hw_qp *qpair);
++
++uint8_t *TSSE_pf_qpair_reg_base(void *bar_addr, int hw_qp_id);
++uint8_t *TSSE_vf_qpair_reg_base(void *bar_addr, int hw_qp_id);
++
++/**
++ * TSSE_send_req() - send descripter
++ * @base: qpair base address
++ * @tail: tx ring tail point
++ * 
++ * Return: void.
++ */
++void TSSE_send_req(void *base, uint32_t tail);
++
++/**
++ * TSSE_get_resp() - get descripter for rx ring
++ * @rx_info: rx ring software info
++ * @n: get n descripters
++ * @cb: polling callback function
++ * @arg: arg pass through to callback function
++ * 
++ * Return: how many descripters was processed.
++ */
++uint32_t TSSE_get_resp(struct tsse_ring_info *rx_info, uint32_t n, poll_cb cb, void *arg1, void *arg2, void *arg3);
++
++/**
++ * TSSE_qpair_reset() - reset qpair
++ * @qpair_base: qpair base address
++ * 
++ * Return: 0 is success, other is fail.
++ */
++int TSSE_qpair_reset(void *qpair_base);
++
++/**
++ * TSSE_pasid_enable() - enable qpair pasid
++ * @qpair_base: qpair base address
++ * 
++ * Return: void.
++ */
++void TSSE_pasid_enable(void *qpair_base);
++
++/**
++ * TSSE_pasid_disable() - disable qpair pasid
++ * @qpair_base: qpair base address
++ * 
++ * Return: void.
++ */
++void TSSE_pasid_disable(void *qpair_base);
++
++/**
++ * TSSE_set_pasid() - set qpair's pasid
++ * @qpair_base: qpair base address
++ * @pasid: pasid to set
++ * 
++ * Return: void.
++ */
++void TSSE_set_pasid(void *qpair_base, uint32_t pasid);
++
++#endif
+\ No newline at end of file
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_sym_pmd.c dpdk-26.07/drivers/crypto/tsse/tsse_sym_pmd.c
+--- a/drivers/crypto/tsse/tsse_sym_pmd.c	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_sym_pmd.c	2026-12-19 18:40:09.467840951 +0800
+@@ -0,0 +1,293 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#include "tsse_sym_pmd.h"
++
++static int tsse_build_gcm(struct tsse_cookie *cookie,
++			      struct tsse_sym_session *session,
++			      uint8_t *desc_out_addr, uint32_t *send_size)
++{
++	struct rte_crypto_op *op = cookie->op;
++	struct tsse_hw_cpt_tx_desc_hdr *hdr =
++		(struct tsse_hw_cpt_tx_desc_hdr *)desc_out_addr;
++	struct tsse_hw_cpt_tx_desc_user_info *user_info;
++	tsse_sym_gcm_foot_t *gcm_foot;
++
++    cookie->op = op;
++	*(uint64_t *)hdr = *(uint64_t *)(&(session->tx_desc_hdr));
++	desc_out_addr += 8;
++	user_info = (struct tsse_hw_cpt_tx_desc_user_info *)desc_out_addr;
++	user_info->session_cookie = (uint64_t)cookie;
++
++	user_info->input_addr = rte_pktmbuf_iova_offset(
++			op->sym->m_src, op->sym->aead.data.offset);
++	user_info->input_size = op->sym->aead.data.length;
++	user_info->output_addr = rte_pktmbuf_iova_offset(
++			op->sym->m_dst ? op->sym->m_dst : op->sym->m_src,
++			op->sym->aead.data.offset);
++	user_info->output_size = op->sym->aead.data.length;
++
++	desc_out_addr += sizeof(*user_info);
++	gcm_foot = (tsse_sym_gcm_foot_t *)desc_out_addr;
++	switch (session->key_len) {
++		case AES_KEYSIZE_128:
++			// SM4 key_len is same
++			rte_memcpy(gcm_foot->u.gcm_info_128.key, session->key, session->key_len);
++			gcm_foot->u.gcm_info_128.gcm_info.total_alen = htobe64((uint64_t)session->aad_len * 8);
++			gcm_foot->u.gcm_info_128.gcm_info.total_clen = htobe64((uint64_t)op->sym->aead.data.length * 8);
++			rte_memcpy(gcm_foot->u.gcm_info_128.gcm_info.small_aad, 
++						op->sym->aead.aad.data, session->aad_len);
++			break;
++		case AES_KEYSIZE_192:
++			rte_memcpy(gcm_foot->u.gcm_info_192.key, session->key, session->key_len);
++			gcm_foot->u.gcm_info_192.gcm_info.total_alen = htobe64((uint64_t)session->aad_len * 8);
++			gcm_foot->u.gcm_info_192.gcm_info.total_clen = htobe64((uint64_t)op->sym->aead.data.length * 8);
++			rte_memcpy(gcm_foot->u.gcm_info_192.gcm_info.small_aad, 
++						op->sym->aead.aad.data, session->aad_len);
++			break;
++		case AES_KEYSIZE_256:
++			rte_memcpy(gcm_foot->u.gcm_info_256.key, session->key, session->key_len);
++			gcm_foot->u.gcm_info_256.gcm_info.total_alen = htobe64((uint64_t)session->aad_len * 8);
++			gcm_foot->u.gcm_info_256.gcm_info.total_clen = htobe64((uint64_t)op->sym->aead.data.length * 8);
++			rte_memcpy(gcm_foot->u.gcm_info_256.gcm_info.small_aad, 
++						op->sym->aead.aad.data, session->aad_len);
++			break;
++	default:
++		return -EINVAL;
++	}
++	// iv: copy 12-byte GCM nonce and set J0 counter bytes [12..15] = {0,0,0,1}
++	memset(gcm_foot->gcm_info.iv, 0, TSSE_HW_CPT_AES_IV_SZ);
++	rte_memcpy(gcm_foot->gcm_info.iv,
++				rte_crypto_op_ctod_offset(op, void *, session->cipher_iv.offset),
++				12);
++	gcm_foot->gcm_info.iv[15] = 1;
++	user_info->output_size1 = TSSE_HW_CPT_AES_IV_SZ * 2;
++	user_info->output_addr1 = cookie->output1_phys_addr;
++	*send_size = (session->tx_desc_hdr.conf_size << 3);
++
++	return 0;
++}
++
++static int tsse_build_cipher(struct tsse_cookie *cookie,
++			      struct tsse_sym_session *session,
++			      uint8_t *desc_out_addr, uint32_t *send_size)
++{
++	struct rte_crypto_op *op = cookie->op;
++	struct tsse_hw_cpt_tx_desc_hdr *hdr =
++		(struct tsse_hw_cpt_tx_desc_hdr *)desc_out_addr;
++	struct tsse_hw_cpt_tx_desc_user_info *user_info;
++	*(uint64_t *)hdr = *(uint64_t *)(&(session->tx_desc_hdr));
++	hdr->cmd_id = cookie->cmd_id;
++	desc_out_addr += 8;
++	user_info = (struct tsse_hw_cpt_tx_desc_user_info *)desc_out_addr;
++	user_info->session_cookie = (uint64_t)cookie;
++
++	user_info->input_addr = rte_pktmbuf_iova_offset(
++			op->sym->m_src, op->sym->cipher.data.offset);
++	user_info->input_size = op->sym->cipher.data.length;
++	user_info->output_addr = rte_pktmbuf_iova_offset(
++			op->sym->m_dst ? op->sym->m_dst : op->sym->m_src,
++			op->sym->cipher.data.offset);
++	user_info->output_size = op->sym->cipher.data.length;
++
++	desc_out_addr += sizeof(*user_info);
++
++	rte_memcpy(desc_out_addr, session->key, session->key_len);
++	desc_out_addr += session->key_len;
++	if (session->cipher_iv.length > 0) {
++		rte_memcpy((uint8_t *)hdr + TSSE_HW_CPT_DESC_CIPHER_IV_OFF,
++				rte_crypto_op_ctod_offset(op, void *,
++								session->cipher_iv.offset),
++				TSSE_HW_CPT_AES_IV_SZ);
++		user_info->output_size1 = TSSE_HW_CPT_AES_IV_SZ;
++		user_info->output_addr1 = cookie->output1_phys_addr;
++	} else {
++			user_info->output_size1 = 0;
++	}
++	*send_size = (session->tx_desc_hdr.conf_size << 3);
++	return 0;
++}
++
++static int tsse_get_auth_len_by_mode(uint8_t hash_mode)
++{
++	int auth_len = 0;
++
++	switch (hash_mode) {
++		case TSSE_HW_HASH_MODE_SHA256: //sm3 is equal to sha256
++			auth_len = 32;
++			break;
++		case TSSE_HW_HASH_MODE_SHA384:
++			auth_len = 48;
++			break;
++		case TSSE_HW_HASH_MODE_SHA512:
++			auth_len = 64;
++			break;
++		default:
++			assert(1);
++	}
++
++	return auth_len;
++}
++
++static int tsse_build_auth(struct tsse_cookie *cookie,
++			      struct tsse_sym_session *session,
++			      uint8_t *desc_out_addr, uint32_t *send_size)
++{
++	struct rte_crypto_op *op = cookie->op;
++	struct tsse_hw_cpt_tx_desc_hdr *hdr =
++		(struct tsse_hw_cpt_tx_desc_hdr *)desc_out_addr;
++	struct tsse_hw_cpt_tx_desc_user_info *user_info;
++	*(uint64_t *)hdr = *(uint64_t *)(&(session->tx_desc_hdr));
++	hdr->cmd_id = cookie->cmd_id;
++	desc_out_addr += 8;
++	user_info = (struct tsse_hw_cpt_tx_desc_user_info *)desc_out_addr;
++	user_info->session_cookie = (uint64_t)cookie;
++
++	user_info->input_addr = rte_pktmbuf_iova_offset(
++			op->sym->m_src, op->sym->auth.data.offset);
++	user_info->input_size = op->sym->auth.data.length;
++	user_info->output_addr1 = cookie->output1_phys_addr;
++	user_info->output_size1 = tsse_get_auth_len_by_mode(hdr->hash_mode);
++	user_info->output_size = 0;
++	
++	desc_out_addr += sizeof(*user_info);
++	/* modify hash length */
++	*(uint64_t *)desc_out_addr = op->sym->auth.data.length;
++	desc_out_addr += 8;
++	if (session->tx_desc_hdr.hash_mode == TSSE_HW_HASH_MODE_SHA384 ||
++		session->tx_desc_hdr.hash_mode == TSSE_HW_HASH_MODE_SHA512) {
++		*(uint64_t *)desc_out_addr = 0;
++		desc_out_addr += 8;
++	}
++	if (session->auth_key_length) {
++		rte_memcpy(desc_out_addr, session->auth_key, session->auth_key_length);
++	}
++	*send_size = (session->tx_desc_hdr.conf_size << 3);
++	return 0;
++}
++
++static int tsse_build_chain_twice(struct tsse_cookie *cookie,
++			      struct tsse_sym_session *session,
++			      uint8_t *desc_out_addr, uint32_t *send_size)
++{
++	if (cookie->chain_op == TSSE_CHAIN_START) {
++		switch (session->tx_desc_hdr.cmd_id) {
++		case TSSE_HW_CPT_CMD_CIPHER_HASH:
++			cookie->cmd_id = TSSE_HW_CPT_CMD_CIPHER;
++			cookie->chain_op = TSSE_CHAIN_DO_CIPHER;
++			cookie->chain_cmd_id_next = TSSE_HW_CPT_CMD_AUTH;
++			return tsse_build_cipher(cookie, session, desc_out_addr, send_size);
++		case TSSE_HW_CPT_CMD_HASH_CIPHER:
++			cookie->cmd_id = TSSE_HW_CPT_CMD_AUTH;
++			cookie->chain_op = TSSE_CHAIN_DO_AUTH;
++			cookie->chain_cmd_id_next = TSSE_HW_CPT_CMD_CIPHER;
++			return tsse_build_auth(cookie, session, desc_out_addr, send_size);
++		case TSSE_HW_CPT_CMD_GM_CIPHER_HASH:
++			cookie->cmd_id = TSSE_HW_CPT_CMD_GM_CIPHER;
++			cookie->chain_op = TSSE_CHAIN_DO_CIPHER;
++			cookie->chain_cmd_id_next = TSSE_HW_CPT_CMD_GM_AUTH;
++			return tsse_build_cipher(cookie, session, desc_out_addr, send_size);
++		case TSSE_HW_CPT_CMD_GM_HASH_CIPHER:
++			cookie->cmd_id = TSSE_HW_CPT_CMD_GM_AUTH;
++			cookie->chain_op = TSSE_CHAIN_DO_AUTH;
++			cookie->chain_cmd_id_next = TSSE_HW_CPT_CMD_GM_CIPHER;
++			return tsse_build_auth(cookie, session, desc_out_addr, send_size);
++		default:
++			assert_perror(1);
++			break;
++		}
++	} else {
++		assert_perror(cookie->chain_op != TSSE_CHAIN_END);
++		switch (cookie->chain_cmd_id_next) {
++		case TSSE_HW_CPT_CMD_AUTH:
++		case TSSE_HW_CPT_CMD_GM_AUTH:
++			cookie->cmd_id = cookie->chain_cmd_id_next;
++			return tsse_build_auth(cookie, session, desc_out_addr, send_size);
++		case TSSE_HW_CPT_CMD_CIPHER:
++		case TSSE_HW_CPT_CMD_GM_CIPHER:
++			cookie->cmd_id = cookie->chain_cmd_id_next;
++			return tsse_build_cipher(cookie, session, desc_out_addr, send_size);
++		default:
++			assert_perror(1);
++			break;
++		}
++	}
++	return RTE_CRYPTO_OP_STATUS_INVALID_ARGS;
++}
++
++static int tsse_build_chain(struct tsse_cookie *cookie,
++			      struct tsse_sym_session *session,
++			      uint8_t *desc_out_addr, uint32_t *send_size)
++{
++		struct rte_crypto_op *op = cookie->op;
++	struct tsse_hw_cpt_tx_desc_hdr *hdr =
++		(struct tsse_hw_cpt_tx_desc_hdr *)desc_out_addr;
++	struct tsse_hw_cpt_tx_desc_user_info *user_info;
++	*(uint64_t *)hdr = *(uint64_t *)(&(session->tx_desc_hdr));
++	desc_out_addr += 8;
++	user_info = (struct tsse_hw_cpt_tx_desc_user_info *)desc_out_addr;
++	user_info->session_cookie = (uint64_t)cookie;
++
++ 	user_info->input_addr = rte_pktmbuf_iova_offset(
++            op->sym->m_src, op->sym->cipher.data.offset);
++    user_info->input_size = op->sym->cipher.data.length;
++    user_info->output_addr = rte_pktmbuf_iova_offset(
++            op->sym->m_dst ? op->sym->m_dst : op->sym->m_src,
++            op->sym->cipher.data.offset);
++    user_info->output_size = op->sym->cipher.data.length - op->sym->cipher.data.offset;
++    if (session->cipher_iv.length == 0) {
++        user_info->output_addr1 = cookie->output1_phys_addr;
++        user_info->output_size1 = session->digest_length;
++    } else {
++        rte_memcpy((uint8_t *)hdr + 200,
++            rte_crypto_op_ctod_offset(op, void *, session->cipher_iv.offset), TSSE_HW_CPT_AES_IV_SZ);
++        user_info->output_addr1 = cookie->output1_phys_addr;
++        user_info->output_size1 = TSSE_HW_CPT_AES_IV_SZ + session->digest_length;
++    }
++        
++    desc_out_addr += sizeof(*user_info);
++    rte_memcpy(desc_out_addr, session->key, session->key_len);
++    desc_out_addr += RTE_ALIGN_CEIL(session->key_len, 16);
++    *(uint64_t *)desc_out_addr = op->sym->auth.data.length;
++    desc_out_addr += 8;
++    if (session->tx_desc_hdr.hash_mode == TSSE_HW_HASH_MODE_SHA384 ||
++        session->tx_desc_hdr.hash_mode == TSSE_HW_HASH_MODE_SHA512) {
++        *(uint64_t *)desc_out_addr = 0;
++        desc_out_addr += 8;
++    }
++    if (session->auth_key_length) {
++        rte_memcpy(desc_out_addr, session->auth_key, session->auth_key_length);
++    }
++	*send_size = (session->tx_desc_hdr.conf_size << 3);
++	return 0;
++}
++
++int tsse_sym_cipher_send_desc(struct rte_crypto_op *op,
++                  struct tsse_cookie *cookie,
++			      struct tsse_sym_session *session,
++			      uint8_t *desc_out_addr, uint32_t *send_size)
++{
++    cookie->op = op;
++	cookie->cmd_id = session->tx_desc_hdr.cmd_id;
++	if (session->is_cipher && !session->is_auth) {
++		return tsse_build_cipher(cookie, session, desc_out_addr, send_size);
++	} else if (session->is_aead) {
++		return tsse_build_gcm(cookie, session, desc_out_addr, send_size);
++	}
++
++	if (session->is_auth && !session->is_cipher) {
++		return tsse_build_auth(cookie, session, desc_out_addr, send_size);
++    } else if (session->is_cipher && session->is_auth) {
++		/* 分2次发送， 此处是第一次，更具cmdid判断先做cipher还是hash */
++		/* 第二次在callback中调用 */
++        if ((op->sym->cipher.data.offset != op->sym->auth.data.offset) ||
++            (op->sym->cipher.data.length != op->sym->auth.data.length)) {
++			return tsse_build_chain_twice(cookie, session, desc_out_addr, send_size);
++        } else {
++			return tsse_build_chain(cookie, session, desc_out_addr, send_size);
++		}
++
++    }
++
++	return RTE_CRYPTO_OP_STATUS_INVALID_ARGS;
++}
+\ No newline at end of file
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_sym_pmd.h dpdk-26.07/drivers/crypto/tsse/tsse_sym_pmd.h
+--- a/drivers/crypto/tsse/tsse_sym_pmd.h	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_sym_pmd.h	2026-12-18 14:09:43.054258533 +0800
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#ifndef _TSSE_SYM_PMD_H_
++#define _TSSE_SYM_PMD_H_
++
++#include <stdint.h>
++
++#include <rte_crypto.h>
++#include "tsse_crypto_desc.h"
++#include "tsse_hw/tsse_hw.h"
++#include "tsse_crypto_cap.h"
++#include "tsse_crypto_dev.h"
++#include "tsse_crypto_session.h"
++#include "tsse_crypto_ops.h"
++#include "tsse_crypto_qp.h"
++#include "tsse_crypto_log.h"
++
++int tsse_sym_cipher_send_desc(struct rte_crypto_op *op,
++                  struct tsse_cookie *cookie,
++			      struct tsse_sym_session *session,
++			      uint8_t *desc_out_addr, uint32_t *send_size);
++
++static __rte_always_inline int tsse_sym_send_desc(void *in_op, void *op_cookie,
++						  uint8_t *desc_out_addr, uint32_t *send_size)
++{
++	struct rte_crypto_op *op = (struct rte_crypto_op *)in_op;
++	struct tsse_sym_session *session;
++
++	if (likely(op->sess_type == RTE_CRYPTO_OP_WITH_SESSION)) {
++		session = (void *)CRYPTODEV_GET_SYM_SESS_PRIV(op->sym->session);
++		return tsse_sym_cipher_send_desc(op, op_cookie, session, desc_out_addr, send_size);
++	}
++	/* RTE_CRYPTO_OP_SESSIONLESS */
++	op->status = RTE_CRYPTO_OP_STATUS_INVALID_ARGS;
++	TSSE_LOG_ERR("Tsse does not support sessionless operation");
++	return -EINVAL;
++}
++
++#endif
+diff -ruN clean/dpdk-26.07/drivers/crypto/tsse/tsse_sym_session.c dpdk-26.07/drivers/crypto/tsse/tsse_sym_session.c
+--- a/drivers/crypto/tsse/tsse_sym_session.c	1970-01-01 08:00:00.000000000 +0800
++++ b/drivers/crypto/tsse/tsse_sym_session.c	2026-12-19 17:37:30.326832716 +0800
+@@ -0,0 +1,368 @@
++/* SPDX-License-Identifier: BSD-3-Clause
++ * Copyright(c) 2023 Montage-tech, Inc
++ */
++#include "tsse_crypto_dev.h"
++#include "tsse_crypto_cap.h"
++#include "tsse_hw/tsse_hw.h"
++#include "tsse_crypto_ops.h"
++#include "tsse_crypto_qp.h"
++#include "tsse_crypto_log.h"
++#include "tsse_crypto_session.h"
++
++enum tsse_chain_order {
++    TSSE_CHAIN_CIPHER_AUTH,
++    TSSE_CHAIN_AUTH_CIPHER,
++};
++
++static int tsse_sym_validate_key(struct tsse_sym_session *session,
++				 const uint8_t *key, uint32_t key_len)
++{
++	struct tsse_hw_cpt_tx_desc_hdr *hdr = &(session->tx_desc_hdr);
++	session->key_len = key_len;
++	if (hdr->cipher_mode == TSSE_HW_CIPHER_MODE_SYM_XTS)
++		key_len = key_len >> 1u;
++
++	/*sm4*/
++	if (hdr->cmd_id == TSSE_HW_CPT_CMD_GM_CIPHER) {
++		if (key_len == SM4_KEY_SIZE) {
++			hdr->cipher_key_sz = TSSE_HW_CPT_KEY_TYPE_SM4;
++			goto valid;
++		}
++		return -EINVAL;
++	}
++
++	/*aes*/
++	switch (key_len) {
++	case AES_KEYSIZE_128:
++		hdr->cipher_key_sz = TSSE_HW_CPT_KEY_TYPE_AES128;
++		break;
++	case AES_KEYSIZE_192:
++		hdr->cipher_key_sz = TSSE_HW_CPT_KEY_TYPE_AES192;
++		break;
++	case AES_KEYSIZE_256:
++		hdr->cipher_key_sz = TSSE_HW_CPT_KEY_TYPE_AES256;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++valid:
++	memcpy(session->key, key, session->key_len);
++	return 0;
++}
++
++static int
++tsse_cipher_config_session(struct rte_crypto_cipher_xform *cipher_xform,
++			   struct tsse_sym_session *session)
++{
++	struct tsse_hw_cpt_tx_desc_hdr *tx_desc_hdr = &(session->tx_desc_hdr);
++
++	tx_desc_hdr->cmd_id = TSSE_HW_CPT_CMD_CIPHER;
++	switch (cipher_xform->algo) {
++	case RTE_CRYPTO_CIPHER_AES_CBC:
++		tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_CBC;
++		break;
++	case RTE_CRYPTO_CIPHER_AES_CTR:
++		tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_CTR;
++		break;
++	case RTE_CRYPTO_CIPHER_AES_ECB:
++		tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_ECB;
++		break;
++	case RTE_CRYPTO_CIPHER_AES_XTS:
++		tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_XTS;
++		break;
++	default:
++		tx_desc_hdr->cmd_id = TSSE_HW_CPT_CMD_GM_CIPHER;
++		switch (cipher_xform->algo) {
++		case RTE_CRYPTO_CIPHER_SM4_ECB:
++			tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_ECB;
++			break;
++		case RTE_CRYPTO_CIPHER_SM4_CBC:
++			tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_CBC;
++			break;
++		case RTE_CRYPTO_CIPHER_SM4_CTR:
++			tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_CTR;
++			break;
++		case RTE_CRYPTO_CIPHER_SM4_OFB:
++			tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_OFB;
++			break;
++		case RTE_CRYPTO_CIPHER_SM4_CFB:
++			tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_CFB;
++			break;
++		case RTE_CRYPTO_CIPHER_SM4_XTS:
++			tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_XTS;
++			break;
++		default:
++			TSSE_LOG_ERR("Undefined Cipher algorithm %u\n",
++				     cipher_xform->algo);
++			return -EINVAL;
++		}
++	}
++
++	if (tsse_sym_validate_key(session, cipher_xform->key.data,
++				  cipher_xform->key.length)) {
++		TSSE_LOG_ERR("Invalid key length %u for cipher algorithm %u",
++			     cipher_xform->key.length, cipher_xform->algo);
++		return -EINVAL;
++	}
++
++	session->cipher_iv.offset = cipher_xform->iv.offset;
++	session->cipher_iv.length = cipher_xform->iv.length;
++
++	if (cipher_xform->op == RTE_CRYPTO_CIPHER_OP_ENCRYPT)
++		tx_desc_hdr->direction = TSSE_HW_CPT_ENCRY;
++	else
++		tx_desc_hdr->direction = TSSE_HW_CPT_DECRY;
++
++	return 0;
++}
++
++static int
++tsse_auth_config_session(struct rte_crypto_auth_xform *auth_xform,
++                         struct tsse_sym_session *session)
++{
++	struct tsse_hw_cpt_tx_desc_hdr *tx_desc_hdr = &(session->tx_desc_hdr);
++
++	tx_desc_hdr->cmd_id = TSSE_HW_CPT_CMD_AUTH;
++	tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_ECB;
++
++	switch (auth_xform->algo) {
++	case RTE_CRYPTO_AUTH_SHA256_HMAC:
++		tx_desc_hdr->hmac_en = 1;
++		/* Fall through */
++	case RTE_CRYPTO_AUTH_SHA256:
++		tx_desc_hdr->hash_mode = TSSE_HW_HASH_MODE_SHA256;
++		tx_desc_hdr->hash_key_sz = TSSE_HW_CPT_KEY_TYPE_SHA256;
++		break;
++	case RTE_CRYPTO_AUTH_SHA384_HMAC:
++		tx_desc_hdr->hmac_en = 1;
++		/* Fall through */
++	case RTE_CRYPTO_AUTH_SHA384:
++		tx_desc_hdr->hash_mode = TSSE_HW_HASH_MODE_SHA384;
++		tx_desc_hdr->hash_key_sz = TSSE_HW_CPT_KEY_TYPE_SHA384;
++		break;
++	case RTE_CRYPTO_AUTH_SHA512_HMAC:
++		tx_desc_hdr->hmac_en = 1;
++		/* Fall through */
++	case RTE_CRYPTO_AUTH_SHA512:
++		tx_desc_hdr->hash_mode = TSSE_HW_HASH_MODE_SHA512;
++		tx_desc_hdr->hash_key_sz = TSSE_HW_CPT_KEY_TYPE_SHA512;
++		break;
++	default:
++		tx_desc_hdr->cmd_id = TSSE_HW_CPT_CMD_GM_AUTH;
++		switch (auth_xform->algo) {
++		case RTE_CRYPTO_AUTH_SM3_HMAC:
++			tx_desc_hdr->hmac_en = 1;
++			/* Fall through */
++		case RTE_CRYPTO_AUTH_SM3:
++			tx_desc_hdr->hash_mode = TSSE_HW_HASH_MODE_SM3;
++			tx_desc_hdr->hash_key_sz = TSSE_HW_CPT_KEY_TYPE_SHA256;
++			break;
++		default:
++			TSSE_LOG_ERR("Undefined Auth algorithm %u\n",
++				     auth_xform->algo);
++			return -EINVAL;
++		}
++	}
++
++	session->auth_key_length = auth_xform->key.length;
++	memcpy(session->auth_key, auth_xform->key.data, session->auth_key_length);
++
++	session->auth_iv.offset = auth_xform->iv.offset;
++	session->auth_iv.length = auth_xform->iv.length;
++	session->digest_length = auth_xform->digest_length;
++    session->auth_op = auth_xform->op;
++	return 0;
++}
++
++static int tsse_sym_config_aead(struct rte_crypto_sym_xform *xform, struct tsse_sym_session *session)
++{
++	struct rte_crypto_aead_xform *aead_xform = &(xform->aead);
++	struct tsse_hw_cpt_tx_desc_hdr *tx_desc_hdr = &(session->tx_desc_hdr);
++	
++	memset(tx_desc_hdr, 0, sizeof(struct tsse_hw_cpt_tx_desc_hdr));
++	tx_desc_hdr->partial = TSSE_HW_CPT_PARTIAL_NONE;
++	switch (aead_xform->algo) {
++		case RTE_CRYPTO_AEAD_AES_GCM:
++			tx_desc_hdr->cmd_id = TSSE_HW_CPT_CMD_CIPHER;
++			break;
++		case RTE_CRYPTO_AEAD_SM4_GCM:
++			tx_desc_hdr->cmd_id = TSSE_HW_CPT_CMD_GM_CIPHER;
++			break;
++		default:
++			TSSE_LOG_ERR("Undefined Auth algorithm %u\n",
++						aead_xform->algo);
++			return -EINVAL;
++	}
++	/* GCM/GMAC use CTR cipher mode in HW */
++	tx_desc_hdr->cipher_mode = TSSE_HW_CIPHER_MODE_SYM_CTR;
++	if (aead_xform->op == RTE_CRYPTO_AEAD_OP_ENCRYPT) {
++		tx_desc_hdr->gcm_operation = TSSE_GCM_ENC;
++	} else {
++		tx_desc_hdr->gcm_operation = TSSE_GCM_DEC;
++	}
++	tx_desc_hdr->small_aad_used = 1;
++	tx_desc_hdr->small_add_len = aead_xform->aad_length - 1;
++	session->aad_len = aead_xform->aad_length;
++	session->is_aead = 1;
++	session->digest_length = aead_xform->digest_length;
++
++	// iv
++	session->cipher_iv.offset = aead_xform->iv.offset;
++	session->cipher_iv.length = aead_xform->iv.length;
++
++	session->aead_op = aead_xform->op;
++
++	if (aead_xform->op == RTE_CRYPTO_AEAD_OP_ENCRYPT)
++		tx_desc_hdr->direction = TSSE_HW_CPT_ENCRY;
++	else
++		tx_desc_hdr->direction = TSSE_HW_CPT_DECRY;
++	// key
++	if (tsse_sym_validate_key(session, aead_xform->key.data,
++				  aead_xform->key.length)) {
++		TSSE_LOG_ERR("Invalid key length %u for cipher algorithm %u",
++			     aead_xform->key.length, aead_xform->algo);
++		return -EINVAL;
++	}
++
++	tx_desc_hdr->conf_size =
++			TSSE_HW_CPT_TX_DESC_CONF_SZ(256);
++	return 0;
++}
++
++static int tsse_chain_config_session(enum tsse_chain_order order, struct rte_crypto_cipher_xform *cipher_xform,
++    struct rte_crypto_auth_xform *auth_xform, struct tsse_sym_session *session)
++{
++    uint8_t cipher_cmd_id;
++    uint8_t cipher_mode;
++    uint8_t auth_cmd_id;
++	uint32_t tx_desc_len;
++
++    session->is_cipher = 1;
++    tsse_cipher_config_session(cipher_xform, session);
++    cipher_cmd_id = session->tx_desc_hdr.cmd_id;
++    cipher_mode = session->tx_desc_hdr.cipher_mode;
++    session->is_auth = 1;
++    tsse_auth_config_session(auth_xform, session);
++    auth_cmd_id = session->tx_desc_hdr.cmd_id;
++
++    if ((cipher_cmd_id == TSSE_HW_CPT_CMD_CIPHER && auth_cmd_id != TSSE_HW_CPT_CMD_AUTH) ||
++        (cipher_cmd_id == TSSE_HW_CPT_CMD_GM_CIPHER && auth_cmd_id != TSSE_HW_CPT_CMD_GM_AUTH)) {
++        TSSE_LOG_ERR("Unsupport chain, cipher[%u], auth[%u]\n", cipher_xform->algo, auth_xform->algo);
++        return -EINVAL;
++    }
++
++    if (cipher_cmd_id == TSSE_HW_CPT_CMD_CIPHER) {
++        if (order == TSSE_CHAIN_CIPHER_AUTH) {
++            session->tx_desc_hdr.cmd_id = TSSE_HW_CPT_CMD_CIPHER_HASH;
++        } else {
++            session->tx_desc_hdr.cmd_id = TSSE_HW_CPT_CMD_HASH_CIPHER;
++        }
++    } else {
++        if (order == TSSE_CHAIN_CIPHER_AUTH) {
++            session->tx_desc_hdr.cmd_id = TSSE_HW_CPT_CMD_GM_CIPHER_HASH;
++        } else {
++            session->tx_desc_hdr.cmd_id = TSSE_HW_CPT_CMD_GM_HASH_CIPHER;
++        }
++    }
++    session->tx_desc_hdr.cipher_mode = cipher_mode;
++    tx_desc_len = TSSE_HW_CPT_TX_DESC_SPACE_SZ(256);
++    session->tx_desc_hdr.conf_size = TSSE_HW_CPT_TX_DESC_CONF_SZ(tx_desc_len);
++    return 0; 
++}
++
++int tsse_sym_config_session(struct rte_cryptodev *dev __rte_unused,
++			    struct rte_crypto_sym_xform *xform,
++			    void *priv_session)
++{
++	struct tsse_sym_session *session = priv_session;
++	struct rte_crypto_cipher_xform *cipher_xform;
++	struct rte_crypto_auth_xform *auth_xform;
++	struct tsse_hw_cpt_tx_desc_hdr *tx_desc_hdr = &(session->tx_desc_hdr);
++	uint32_t tx_desc_len;
++
++	memset(tx_desc_hdr, 0, sizeof(*tx_desc_hdr));
++
++	/* Cipher only */
++	if (xform->type == RTE_CRYPTO_SYM_XFORM_CIPHER && xform->next == NULL) {
++		cipher_xform = &(xform->cipher);
++
++		session->is_cipher = 1;
++		tsse_cipher_config_session(cipher_xform, session);
++
++		if (session->cipher_iv.length > 0)
++			tx_desc_len = TSSE_HW_CPT_DESC_CIPHER_IV_OFF +
++				      TSSE_HW_CPT_AES_IV_SZ;
++		else
++			tx_desc_len =
++				(uint32_t)sizeof(
++					struct tsse_hw_cpt_tx_desc_hdr) +
++				(uint32_t)sizeof(
++					struct tsse_hw_cpt_tx_desc_user_info) +
++				session->key_len;
++
++		tx_desc_len = TSSE_HW_CPT_TX_DESC_SPACE_SZ(tx_desc_len);
++		tx_desc_hdr->conf_size =
++			TSSE_HW_CPT_TX_DESC_CONF_SZ(tx_desc_len);
++
++		return 0;
++	}
++
++	/* Authenticate only */
++	if (xform->type == RTE_CRYPTO_SYM_XFORM_AUTH && xform->next == NULL) {
++		auth_xform = &(xform->auth);
++
++		session->is_auth = 1;
++		tsse_auth_config_session(auth_xform, session);
++
++		tx_desc_len = sizeof(struct tsse_hw_cpt_tx_desc_hdr) + sizeof(struct tsse_hw_cpt_tx_desc_user_info);
++		/* hash total length is 2 bytes long */
++		if (auth_xform->algo == RTE_CRYPTO_AUTH_SHA384_HMAC ||
++				auth_xform->algo == RTE_CRYPTO_AUTH_SHA384 ||
++				auth_xform->algo == RTE_CRYPTO_AUTH_SHA3_512_HMAC ||
++				auth_xform->algo == RTE_CRYPTO_AUTH_SHA3_512) {
++			tx_desc_len += 16;
++        } else {
++            tx_desc_len += 8;
++        }
++		if (auth_xform->algo == RTE_CRYPTO_AUTH_SHA256_HMAC || auth_xform->algo == RTE_CRYPTO_AUTH_SM3_HMAC) {
++			tx_desc_len += TSSE_HW_CPT_KEY_SZ_SHA256;
++		} else if (auth_xform->algo == RTE_CRYPTO_AUTH_SHA384_HMAC) {
++			tx_desc_len += TSSE_HW_CPT_KEY_SZ_SHA384;
++		} else if (auth_xform->algo == RTE_CRYPTO_AUTH_SHA512_HMAC) {
++			tx_desc_len += TSSE_HW_CPT_KEY_SZ_SHA512;
++		}
++
++		tx_desc_len = TSSE_HW_CPT_TX_DESC_SPACE_SZ(tx_desc_len);
++		tx_desc_hdr->conf_size =
++			TSSE_HW_CPT_TX_DESC_CONF_SZ(tx_desc_len);
++
++		return 0;
++	}
++
++	/* Cipher then Authenticate */
++	if (xform->type == RTE_CRYPTO_SYM_XFORM_CIPHER &&
++	    xform->next->type == RTE_CRYPTO_SYM_XFORM_AUTH) {
++        if (tsse_chain_config_session(TSSE_CHAIN_CIPHER_AUTH, &xform->cipher, &xform->next->auth, session) != 0) {
++            TSSE_LOG_ERR("Unsupport chain, cipher[%u], auth[%u]\n", xform->cipher.algo, xform->next->auth.algo);
++            return -EINVAL;
++        }
++	}
++	/* Authenticate then Cipher */
++	if (xform->type == RTE_CRYPTO_SYM_XFORM_AUTH &&
++	    xform->next->type == RTE_CRYPTO_SYM_XFORM_CIPHER) {
++		if (tsse_chain_config_session(TSSE_CHAIN_AUTH_CIPHER, &xform->next->cipher, &xform->auth, session) != 0) {
++            TSSE_LOG_ERR("Unsupport chain, auth[%u], cipher[%u]\n", xform->auth.algo, xform->next->cipher.algo);
++            return -EINVAL;
++        }
++	}
++
++	/* AEAD */
++	if (xform->type == RTE_CRYPTO_SYM_XFORM_AEAD) {
++		if (tsse_sym_config_aead(xform, session)) {
++			return -EINVAL;
++		}
++	}
++
++	return 0;
++}
