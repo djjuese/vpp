@@ -15,6 +15,9 @@
 
 #include <daemon.h>
 #include <utils/debug.h>
+#ifdef VERSION
+#undef VERSION
+#endif
 #include <vlibapi/api.h>
 #include <vlib/api/api.h>
 #include <vnet/ipsec/ipsec.h>
@@ -131,6 +134,12 @@ struct private_kernel_vpp_ipsec_t
    * route-based IPsec
    */
   bool use_tunnel_mode_sa;
+
+  /**
+   * Whether to install SAs with IPSEC_API_SAD_FLAG_ASYNC for HW crypto offload
+   * (e.g., Montage M88STAR5 dpdk_cryptodev)
+   */
+  bool use_async_crypto;
 
   /**
    * Connections to VPP Stats
@@ -1204,45 +1213,12 @@ manage_policy (private_kernel_vpp_ipsec_t *this, bool add,
   mp->entry.remote_port_start = htons (id->dst_ts->get_from_port (id->dst_ts));
   mp->entry.remote_port_stop = htons (id->dst_ts->get_to_port (id->dst_ts));
 
-  /* check if policy exists in SPD */
-  mp_dump = vl_msg_api_alloc (sizeof (*mp_dump));
-  memset (mp_dump, 0, sizeof (*mp_dump));
-
-  msg_id = vl_msg_api_get_msg_index ((u8 *) "ipsec_spd_dump_afefbf7d");
-  mp_dump->_vl_msg_id = htons (msg_id);
-  mp_dump->spd_id = htonl (spd->spd_id);
-  mp_dump->sa_id = htonl (sad_id);
-
-  if (vac->send_dump (vac, (char *) mp_dump, sizeof (*mp_dump), &out,
-		      &out_len))
-    {
-      DBG1 (DBG_KNL, "vac %s SPD lookup failed", add ? "adding" : "removing");
-      goto error;
-    }
-
-  int num = out_len / sizeof (*rmp_dump);
-  tmp = (void *) out;
-
-  /* found existing policy */
-  if (add && num)
-    {
-      int i;
-      for (i = 0; i < num; i++)
-	{
-	  rmp_dump = tmp;
-	  tmp += 1;
-	  /* check if found entry equals the new one */
-	  if (policy_equals (&mp->entry, &rmp_dump->entry))
-	    goto next;
-	}
-    }
-  else if (!add && num == 0)
-    {
-      /* VPP doesn't have any policy to delete */
-      goto next;
-    }
-
-  free (out);
+  /* Avoid O(N) ipsec_spd_dump on every policy add/del: each SA uses a unique
+   * monotonic sad_id, and VPP ipsec_spd_entry_add_del safely handles add/del
+   * directly (eliminating the main-thread dump+control_ping bottleneck). */
+  (void) mp_dump;
+  (void) rmp_dump;
+  (void) tmp;
 
   if (vac->send (vac, (char *) mp, sizeof (*mp), &out, &out_len))
     {
@@ -1250,14 +1226,13 @@ manage_policy (private_kernel_vpp_ipsec_t *this, bool add,
       goto error;
     }
   rmp = (void *) out;
-  if (rmp->retval)
+  if (rmp->retval && add)
     {
       DBG1 (DBG_KNL, "%s SPD entry failed rv:%d", add ? "add" : "remove",
 	    ntohl (rmp->retval));
       goto error;
     }
 
-next:
   if (add)
     {
       ref_get (&spd->policy_num);
@@ -1624,6 +1599,8 @@ METHOD (kernel_ipsec_t, add_sa, status_t, private_kernel_vpp_ipsec_t *this,
       mp->entry.udp_src_port = htons (natt_port);
       mp->entry.udp_dst_port = htons (natt_port);
     }
+  if (this->use_async_crypto)
+    flags |= IPSEC_API_SAD_FLAG_ASYNC;
   mp->entry.flags = htonl (flags);
 
   bool is_ipv6 = false;
@@ -1996,6 +1973,9 @@ kernel_vpp_ipsec_create ()
                             "%s.install_routes", TRUE, lib->ns),
         .use_tunnel_mode_sa = lib->settings->get_bool(lib->settings,
                             "%s.plugins.kernel-vpp.use_tunnel_mode_sa",
+                            TRUE, lib->ns),
+        .use_async_crypto = lib->settings->get_bool(lib->settings,
+                            "%s.plugins.kernel-vpp.use_async_crypto",
                             TRUE, lib->ns),
         .sm = NULL,
     );

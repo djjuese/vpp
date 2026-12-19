@@ -14,6 +14,9 @@
  */
 
 #include <utils/debug.h>
+#ifdef VERSION
+#undef VERSION
+#endif
 #include <vlibapi/api.h>
 #include <vlib/api/api.h>
 #include <threading/thread.h>

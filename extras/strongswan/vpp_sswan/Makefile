@@ -1,31 +1,32 @@
 # the directory to the strongSwan sources
-SWANDIR=${CURDIR}/../../../build-root/build-vpp-native/external/sswan
+SWANDIR?=${CURDIR}/../../../build-root/build-vpp-native/external/sswan
 # location of config.h
 CONFIGH=$(SWANDIR)/config.h
 # default install prefix: /usr/local or /usr
-PREFIX=/usr
+PREFIX?=/usr
+LIBDIR?=$(if $(wildcard $(PREFIX)/lib64/ipsec),lib64,lib)
 # location of the installed strongSwan libraries
-SWANLIBS=$(PREFIX)/lib/ipsec/
+SWANLIBS=$(PREFIX)/$(LIBDIR)/ipsec/
 # location of the strongSwan plugins
-SWANPLUGINS=$(PREFIX)/lib/ipsec/plugins
+SWANPLUGINS=$(PREFIX)/$(LIBDIR)/ipsec/plugins
 # location of the strongSwan archive
 SWANARCHIVE=${CURDIR}/../../../build/external/downloads
 # default install configuration files:
-PREFIX_SYS_CONF=/etc
+PREFIX_SYS_CONF?=/etc
 # target location of the plugin config snippet: $(PREFIX)/etc/strongswan.d/charon/ or /etc/strongswan.d/charon/
 PLUGINCONF=$(PREFIX_SYS_CONF)/strongswan.d/charon/
-# location of the  VPP libraries
-VPPLIBS=$(CURDIR)/../../../build-root/install-vpp-native/vpp/lib/x86_64-linux-gnu
-# the directory to the VPP sources
-VPPDIR=../../../build-root/install-vpp-native/vpp/include
+# location of the VPP libraries
+VPPLIBS?=$(if $(wildcard $(CURDIR)/../../../build-root/install-vpp-native/vpp/lib64),$(CURDIR)/../../../build-root/install-vpp-native/vpp/lib64,$(CURDIR)/../../../build-root/install-vpp-native/vpp/lib/x86_64-linux-gnu)
+# the directory to the VPP headers
+VPPDIR?=$(CURDIR)/../../../build-root/install-vpp-native/vpp/include
 
 TARGET=libstrongswan-kernel-vpp.so
 
-# tested only with 5.9.5 and 5.9.6 version of strongSwan
-VERSION_SSWAN=5.9.6
+# strongSwan version (supports 5.9.x and 6.x including 6.2.0)
+VERSION_SSWAN?=6.2.0
 SSWAN_VERSION_PARTS=$(subst ., ,$(VERSION_SSWAN))
 
-CFLAGS=-O2 -g -Wall -Wextra -fpic
+CFLAGS=-O2 -g -Wall -Wextra -Wno-unused-parameter -fpic
 
 CFLAGS_I=-include $(CONFIGH) \
 	-I$(SWANDIR)/src/libstrongswan \
@@ -39,7 +40,7 @@ LDFLAGS= -lvppinfra \
 	-lsvm \
 	-lvppapiclient
 
-VERSION_VPP=$(shell (dpkg -s vpp | grep Version) | grep -Po '(?<=Version: )\d\d.\d\d')
+VERSION_VPP=$(shell (dpkg -s vpp 2>/dev/null | grep Version) | grep -Po '(?<=Version: )\d\d.\d\d')
 
 # check if VPP is installed
 ifneq ($(shell test "$(shell ldconfig -p | grep vppinfra.so | awk 'NR==1{print $$1;}')" && echo "yes"), yes)
@@ -100,14 +101,16 @@ else
 	$(info INFO: Found installed VPP in version: $(VERSION_VPP))
 endif
 
+plugin: $(TARGET)
+
 $(TARGET): $(OBJECTS)
 	gcc $(CFLAGS) -shared -DPIC $(OBJECTS) $(LDFLAGS) -Wl,-soname -Wl,$(TARGET) -o $@
-	cp $(TARGET) ${SWANDIR}
 
 %.o: %.c
-	gcc $(CFLAGS) $(CFLAGS_I) -c $< -o $@ $(LDFLAGS)
+	gcc $(CFLAGS) $(CFLAGS_I) -c $< -o $@
 
 install:
+	mkdir -p $(SWANPLUGINS) $(PLUGINCONF)
 	cp $(TARGET) $(SWANPLUGINS)/$(TARGET)
 	cp kernel-vpp.conf $(PLUGINCONF)
 
