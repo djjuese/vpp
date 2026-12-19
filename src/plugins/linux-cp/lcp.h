@@ -22,6 +22,8 @@ typedef struct lcp_main_s
   u8 del_dynamic_on_link_down; /* Delete dynamic routes when link goes down */
   u16 num_rx_queues;
   u16 num_tx_queues;
+  u16 tap_rx_ring_sz;
+  u16 tap_tx_ring_sz;
   u8 test_mode;	      /* Set when Unit testing */
   u8 netlink_processing_active; /* Set while a batch of Netlink messages are
 				   being processed */
@@ -61,6 +63,9 @@ u8 lcp_get_netlink_processing_active (void);
  */
 void lcp_set_default_num_queues (u16 num_queues, u8 is_tx);
 u16 lcp_get_default_num_queues (u8 is_tx);
+
+void lcp_set_default_tap_ring_size (u16 ring_sz, u8 is_tx);
+u16 lcp_get_default_tap_ring_size (u8 is_tx);
 
 /**
  * Enable an OSI protocol for passthrough by linux-cp-punt-xc

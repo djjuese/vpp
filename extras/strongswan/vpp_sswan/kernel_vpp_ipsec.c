@@ -147,6 +147,11 @@ struct private_kernel_vpp_ipsec_t
   bool use_async_api;
 
   /**
+   * Whether to install per-SA SPD entries (set false for route-based/tunnel-protect)
+   */
+  bool install_spd_policies;
+
+  /**
    * Hash table mapping sa_id (uintptr_t) => sa_t* for O(1) async stat_index update
    */
   hashtable_t *sas_by_id;
@@ -1111,6 +1116,11 @@ manage_policy (private_kernel_vpp_ipsec_t *this, bool add,
   if (id->dir == POLICY_FWD)
     {
       DBG2 (DBG_KNL, "policy FWD interface");
+      return SUCCESS;
+    }
+
+  if (!this->install_spd_policies && data->type == POLICY_IPSEC)
+    {
       return SUCCESS;
     }
 
@@ -2112,6 +2122,11 @@ kernel_vpp_ipsec_create ()
 {
   private_kernel_vpp_ipsec_t *this;
 
+  int sa_ht_size = lib->settings->get_int (
+    lib->settings, "%s.plugins.kernel-vpp.sa_hashtable_size", 16384, lib->ns);
+  if (sa_ht_size < 1024)
+    sa_ht_size = 1024;
+
   INIT(this,
         .public = {
             .interface = {
@@ -2136,9 +2151,9 @@ kernel_vpp_ipsec_create ()
         .next_spd_id = 0,
         .mutex = mutex_create(MUTEX_TYPE_DEFAULT),
         .sas = hashtable_create((hashtable_hash_t)sa_hash,
-                                (hashtable_equals_t)sa_equals, 16384),
+                                (hashtable_equals_t)sa_equals, sa_ht_size),
         .sas_by_id = hashtable_create(hashtable_hash_ptr,
-                                      hashtable_equals_ptr, 16384),
+                                      hashtable_equals_ptr, sa_ht_size),
         .sa_stat_lock = mutex_create(MUTEX_TYPE_DEFAULT),
         .spds = hashtable_create((hashtable_hash_t)interface_hash,
                                  (hashtable_equals_t)interface_equals, 8),
@@ -2153,6 +2168,9 @@ kernel_vpp_ipsec_create ()
                             TRUE, lib->ns),
         .use_async_api = lib->settings->get_bool(lib->settings,
                             "%s.plugins.kernel-vpp.use_async_api",
+                            TRUE, lib->ns),
+        .install_spd_policies = lib->settings->get_bool(lib->settings,
+                            "%s.plugins.kernel-vpp.install_spd_policies",
                             TRUE, lib->ns),
         .cached_if_addr = NULL,
         .cached_if_name = NULL,

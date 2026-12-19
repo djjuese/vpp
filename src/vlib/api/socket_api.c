@@ -635,33 +635,41 @@ vl_api_make_shm_config (vl_api_sock_init_shm_t * mp)
 
   if (!mp->nitems)
     {
+      api_main_t *am = vlibapi_get_main ();
+      u32 qlen = am->vlib_input_queue_length >= 1024 ? am->vlib_input_queue_length : 1024;
+      if (qlen > 8192)
+	qlen = 8192;
+      u32 r256 = qlen / 2;
+      u32 r1024 = qlen / 2;
+      u32 r4096 = clib_max (32u, qlen / 64);
+
       vec_validate (config, 6);
       config[0].type = VL_API_VLIB_RING;
       config[0].size = 256;
-      config[0].count = 32;
+      config[0].count = r256;
 
       config[1].type = VL_API_VLIB_RING;
       config[1].size = 1024;
-      config[1].count = 16;
+      config[1].count = r1024;
 
       config[2].type = VL_API_VLIB_RING;
       config[2].size = 4096;
-      config[2].count = 2;
+      config[2].count = r4096;
 
       config[3].type = VL_API_CLIENT_RING;
       config[3].size = 256;
-      config[3].count = 32;
+      config[3].count = r256;
 
       config[4].type = VL_API_CLIENT_RING;
       config[4].size = 1024;
-      config[4].count = 16;
+      config[4].count = r1024;
 
       config[5].type = VL_API_CLIENT_RING;
       config[5].size = 4096;
-      config[5].count = 2;
+      config[5].count = r4096;
 
       config[6].type = VL_API_QUEUE;
-      config[6].count = 128;
+      config[6].count = qlen;
       config[6].size = sizeof (uword);
     }
   else

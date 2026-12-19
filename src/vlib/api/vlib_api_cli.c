@@ -1144,6 +1144,13 @@ api_queue_config_fn (vlib_main_t *vm, unformat_input_t *input)
 	  else
 	    clib_warning ("vlib input queue length %d too small, ignored", nitems);
 	}
+      else if (unformat (input, "burst-us %d", &nitems))
+	{
+	  if (nitems >= 10 && nitems <= 50000)
+	    am->vlib_api_rx_burst_us = nitems;
+	  else
+	    clib_warning ("vlib api rx burst-us %d out of range [10..50000], ignored", nitems);
+	}
       else
 	return clib_error_return (0, "unknown input `%U'", format_unformat_error, input);
     }

@@ -450,6 +450,11 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
        */
       vector_rate = (f64) vlib_last_vectors_per_main_loop (vm);
       start_time = vlib_time_now (vm);
+      f64 burst_budget = (vector_rate < 1.0) ?
+			   ((am->vlib_api_rx_burst_us ? (f64) am->vlib_api_rx_burst_us : 500.0) * 1e-6) :
+			   10e-6;
+      int budget_hit = 0;
+
       while (1)
 	{
 	  if (vl_mem_api_handle_msg_main (vm, node))
@@ -460,42 +465,68 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
 	      break;
 	    }
 
-	  /* Allow no more than 10us without a pause */
-	  if (vlib_time_now (vm) > start_time + 10e-6)
+	  /* Respect burst budget before yielding to other main-thread processes */
+	  if (vlib_time_now (vm) > start_time + burst_budget)
 	    {
-	      int index = SLEEP_400_US;
-	      if (vector_rate > 40.0)
-		sleep_time = 400e-6;
-	      else if (vector_rate > 20.0)
-		{
-		  index = SLEEP_200_US;
-		  sleep_time = 200e-6;
-		}
-	      else if (vector_rate >= 1.0)
-		{
-		  index = SLEEP_100_US;
-		  sleep_time = 100e-6;
-		}
-	      else
-		{
-		  index = SLEEP_10_US;
-		  sleep_time = 10e-6;
-		}
-	      vector_rate_histogram[index] += 1;
+	      budget_hit = 1;
 	      break;
 	    }
 	}
 
       /*
-       * see if we have any private api shared-memory segments
-       * If so, push required context variables, and process
-       * a message.
+       * Drain private memfd shared-memory API segments (e.g. strongSwan
+       * kernel-vpp / GoVPP socket clients) in round-robin bursts within the
+       * same time budget rather than 1 msg per suspend.
        */
-      if (PREDICT_FALSE (vec_len (am->vlib_private_rps)))
+      if (PREDICT_FALSE (!budget_hit && vec_len (am->vlib_private_rps)))
 	{
-	  if (private_segment_rotor >= vec_len (am->vlib_private_rps))
-	    private_segment_rotor = 0;
-	  vl_mem_api_handle_msg_private (vm, node, private_segment_rotor++);
+	  u32 n_priv = vec_len (am->vlib_private_rps);
+	  u32 empty_streak = 0;
+
+	  while (empty_streak < n_priv)
+	    {
+	      n_priv = vec_len (am->vlib_private_rps);
+	      if (n_priv == 0)
+		break;
+	      if (private_segment_rotor >= n_priv)
+		private_segment_rotor = 0;
+	      if (vl_mem_api_handle_msg_private (vm, node, private_segment_rotor++) == 0)
+		{
+		  empty_streak = 0;
+		  if (vlib_time_now (vm) > start_time + burst_budget)
+		    {
+		      budget_hit = 1;
+		      break;
+		    }
+		}
+	      else
+		{
+		  empty_streak++;
+		}
+	    }
+	}
+
+      if (budget_hit)
+	{
+	  int index = SLEEP_400_US;
+	  if (vector_rate > 40.0)
+	    sleep_time = 400e-6;
+	  else if (vector_rate > 20.0)
+	    {
+	      index = SLEEP_200_US;
+	      sleep_time = 200e-6;
+	    }
+	  else if (vector_rate >= 1.0)
+	    {
+	      index = SLEEP_100_US;
+	      sleep_time = 100e-6;
+	    }
+	  else
+	    {
+	      index = SLEEP_10_US;
+	      sleep_time = 10e-6;
+	    }
+	  vector_rate_histogram[index] += 1;
 	}
 
       vlib_process_wait_for_event_or_clock (vm, sleep_time);

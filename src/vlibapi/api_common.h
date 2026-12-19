@@ -318,6 +318,9 @@ typedef struct api_main_t
   /** vpp/vlib input queue length */
   u32 vlib_input_queue_length;
 
+  /** max burst time (us) in api-rx-from-ring when main thread is idle */
+  u32 vlib_api_rx_burst_us;
+
   /** client message index hash table */
   uword *msg_index_by_name_and_crc;
   /** not used, plugins built with an older vppapigen still add to it */

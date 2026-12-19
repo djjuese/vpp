@@ -197,6 +197,26 @@ lcp_get_default_num_queues (u8 is_tx)
   return lcpm->num_rx_queues ?: vlib_num_workers ();
 }
 
+void
+lcp_set_default_tap_ring_size (u16 ring_sz, u8 is_tx)
+{
+  lcp_main_t *lcpm = &lcp_main;
+
+  if (is_tx)
+    lcpm->tap_tx_ring_sz = ring_sz;
+  else
+    lcpm->tap_rx_ring_sz = ring_sz;
+}
+
+u16
+lcp_get_default_tap_ring_size (u8 is_tx)
+{
+  lcp_main_t *lcpm = &lcp_main;
+  u16 sz = is_tx ? lcpm->tap_tx_ring_sz : lcpm->tap_rx_ring_sz;
+
+  return sz ?: 2048;
+}
+
 typedef int (*osi_reg_fn) (osi_protocol_t protocol, u32 node_index);
 static osi_reg_fn osi_reg_p = NULL;
 

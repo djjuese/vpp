@@ -60,6 +60,12 @@ struct private_vac_t
   uint16_t read_timeout;
 
   /**
+   * Configurable backpressure retries when VPP API input queue is full
+   */
+  int api_queue_retries;
+  int api_queue_retry_us;
+
+  /**
    * True if connected to VPP vlib
    */
   bool connected_to_vlib;
@@ -438,12 +444,13 @@ vac_write (private_vac_t *this, char *p, int l, uint32_t ctx)
   mp->client_index = am->my_client_index;
   mp->context = ctx;
   q = vl_shmem_get_input_queue (am->shmem_hdr);
-  /* Brief backpressure retry if VPP's shared-memory API queue is momentarily full */
-  for (int retry = 0; retry < 500; retry++)
+  /* Configurable backpressure retry if VPP's shared-memory API queue is full */
+  for (int retry = 0; retry < this->api_queue_retries; retry++)
     {
       if (!svm_queue_add (q, (u8 *) &mp, 0))
 	return SUCCESS;
-      usleep (100);
+      if (this->api_queue_retry_us > 0)
+	usleep (this->api_queue_retry_us);
     }
   DBG1 (DBG_KNL, "vac vpe_api_write failed (queue full)");
   vac_free (mp);
@@ -618,6 +625,10 @@ vac_create (char *name)
             .rx_is_running = FALSE,
             .read_timeout = lib->settings->get_int(lib->settings,
                             "%s.plugins.kernel-vpp.read_timeout", 0, lib->ns),
+            .api_queue_retries = lib->settings->get_int(lib->settings,
+                            "%s.plugins.kernel-vpp.api_queue_retries", 2000, lib->ns),
+            .api_queue_retry_us = lib->settings->get_int(lib->settings,
+                            "%s.plugins.kernel-vpp.api_queue_retry_us", 20, lib->ns),
             .queue_lock = mutex_create(MUTEX_TYPE_DEFAULT),
             .suspend_cv = condvar_create(CONDVAR_TYPE_DEFAULT),
             .resume_cv = condvar_create(CONDVAR_TYPE_DEFAULT),

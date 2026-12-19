@@ -620,6 +620,10 @@ lcp_itf_pair_config (vlib_main_t *vm, unformat_input_t *input)
 	lcp_set_default_num_queues (tmp, 0 /* is_tx */);
       else if (unformat (input, "num-tx-queues %d", &tmp))
 	lcp_set_default_num_queues (tmp, 1 /* is_tx */);
+      else if (unformat (input, "tap-rx-ring-size %d", &tmp))
+	lcp_set_default_tap_ring_size (tmp, 0 /* is_tx */);
+      else if (unformat (input, "tap-tx-ring-size %d", &tmp))
+	lcp_set_default_tap_ring_size (tmp, 1 /* is_tx */);
       else
 	return clib_error_return (0, "interfaces not found");
     }
@@ -1052,8 +1056,8 @@ lcp_itf_pair_create (u32 phy_sw_if_index, u8 *host_if_name,
 	.id = ~0,
 	.auto_id_offset = 4096,
 	.sw_if_index = ~0,
-	.rx_ring_sz = 2048,
-	.tx_ring_sz = 2048,
+	.rx_ring_sz = lcp_get_default_tap_ring_size (0 /* is_tx */),
+	.tx_ring_sz = lcp_get_default_tap_ring_size (1 /* is_tx */),
 	.host_if_name = host_if_name,
 	.tap_flags = host_if_type == LCP_ITF_HOST_TUN ? TAP_FLAG_TUN : 0,
       };
