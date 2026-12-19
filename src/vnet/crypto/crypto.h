@@ -73,7 +73,8 @@ vnet_crypto_buffer_metadata_pre_data_off (vlib_buffer_t *b)
   _ (3DES_CBC, "3des-cbc", TDES_CBC, 24, 8)                                                        \
   _ (AES_128_CBC, "aes-128-cbc", AES_CBC, 16, 16)                                                  \
   _ (AES_192_CBC, "aes-192-cbc", AES_CBC, 24, 16)                                                  \
-  _ (AES_256_CBC, "aes-256-cbc", AES_CBC, 32, 16)
+  _ (AES_256_CBC, "aes-256-cbc", AES_CBC, 32, 16)                                                  \
+  _ (SM4_128_CBC, "sm4-128-cbc", SM4_CBC, 16, 16)
 
 #define foreach_crypto_cipher_alg_ctr                                                              \
   _ (AES_128_CTR, "aes-128-ctr", AES_CTR, 16, 16)                                                  \
@@ -88,7 +89,8 @@ vnet_crypto_buffer_metadata_pre_data_off (vlib_buffer_t *b)
   _ (AES_128_NULL_GMAC, "aes-128-null-gmac", AES_NULL_GMAC, 16, 16)                                \
   _ (AES_192_NULL_GMAC, "aes-192-null-gmac", AES_NULL_GMAC, 24, 16)                                \
   _ (AES_256_NULL_GMAC, "aes-256-null-gmac", AES_NULL_GMAC, 32, 16)                                \
-  _ (CHACHA20_POLY1305, "chacha20-poly1305", CHACHA20_POLY1305, 32, 64)
+  _ (CHACHA20_POLY1305, "chacha20-poly1305", CHACHA20_POLY1305, 32, 64)                            \
+  _ (SM4_128_GCM, "sm4-128-gcm", SM4_GCM, 16, 16)
 
 #define foreach_crypto_hash_alg                                                                    \
   _ (MD5, "md5", NONE, MD5, 16, 64)                                                                \
@@ -96,7 +98,8 @@ vnet_crypto_buffer_metadata_pre_data_off (vlib_buffer_t *b)
   _ (SHA2_224, "sha2-224", NONE, SHA2, 28, 64)                                                     \
   _ (SHA2_256, "sha2-256", NONE, SHA2, 32, 64)                                                     \
   _ (SHA2_384, "sha2-384", NONE, SHA2, 48, 128)                                                    \
-  _ (SHA2_512, "sha2-512", NONE, SHA2, 64, 128)
+  _ (SHA2_512, "sha2-512", NONE, SHA2, 64, 128)                                                    \
+  _ (SM3_256, "sm3-256", NONE, SM3, 32, 64)
 
 /* CRYPTO_ID, PRETTY_NAME, CIPHER_FAMILY, AUTH_FAMILY, ICV_LEN, BLOCK_LEN */
 #define foreach_crypto_hash_fixed_alg                                                              \
@@ -105,7 +108,9 @@ vnet_crypto_buffer_metadata_pre_data_off (vlib_buffer_t *b)
   _ (SHA2_256_ICV12, "sha2-256-icv12", NONE, SHA2, 12, 64)                                         \
   _ (SHA2_256_ICV16, "sha2-256-icv16", NONE, SHA2, 16, 64)                                         \
   _ (SHA2_384_ICV24, "sha2-384-icv24", NONE, SHA2, 24, 128)                                        \
-  _ (SHA2_512_ICV32, "sha2-512-icv32", NONE, SHA2, 32, 128)
+  _ (SHA2_512_ICV32, "sha2-512-icv32", NONE, SHA2, 32, 128)                                        \
+  _ (SM3_256_ICV12, "sm3-256-icv12", NONE, SM3, 12, 64)                                            \
+  _ (SM3_256_ICV16, "sm3-256-icv16", NONE, SM3, 16, 64)
 
 /* CRYPTO_ID, PRETTY_NAME, AUTH_FAMILY, KEY_LEN, ICV_LEN, BLOCK_LEN */
 #define foreach_crypto_cmac_alg _ (AES_128_CMAC, "aes-128-cmac", AES_CMAC, 16, 16, 16)
@@ -162,7 +167,9 @@ typedef enum
   _ (AES_256_NULL_GMAC, "aes-256-null-gmac-icv16-aad12", AES_NULL_GMAC, 32, 16, 12, 16)            \
   _ (CHACHA20_POLY1305, "chacha20-poly1305-icv16-aad8", CHACHA20_POLY1305, 32, 16, 8, 64)          \
   _ (CHACHA20_POLY1305, "chacha20-poly1305-icv16-aad12", CHACHA20_POLY1305, 32, 16, 12, 64)        \
-  _ (CHACHA20_POLY1305, "chacha20-poly1305-icv16-aad0", CHACHA20_POLY1305, 32, 16, 0, 64)
+  _ (CHACHA20_POLY1305, "chacha20-poly1305-icv16-aad0", CHACHA20_POLY1305, 32, 16, 0, 64)          \
+  _ (SM4_128_GCM, "sm4-128-gcm-icv16-aad8", SM4_GCM, 16, 16, 8, 16)                                \
+  _ (SM4_128_GCM, "sm4-128-gcm-icv16-aad12", SM4_GCM, 16, 16, 12, 16)
 
 /* CRYPTO_ID, AUTH_ID, PRETTY_NAME, CIPHER_FAMILY, AUTH_FAMILY, KEY_LEN, AUTH_LEN, AUTH_KEY_LEN,
    BLOCK_LEN */
@@ -190,7 +197,8 @@ typedef enum
   _ (3DES_CBC, SHA2_512, "3des-cbc-sha2-512", TDES_CBC, SHA2, 24, 64, 128, 8)                      \
   _ (AES_128_CBC, SHA2_512, "aes-128-cbc-sha2-512", AES_CBC, SHA2, 16, 64, 128, 16)                \
   _ (AES_192_CBC, SHA2_512, "aes-192-cbc-sha2-512", AES_CBC, SHA2, 24, 64, 128, 16)                \
-  _ (AES_256_CBC, SHA2_512, "aes-256-cbc-sha2-512", AES_CBC, SHA2, 32, 64, 128, 16)
+  _ (AES_256_CBC, SHA2_512, "aes-256-cbc-sha2-512", AES_CBC, SHA2, 32, 64, 128, 16)                \
+  _ (SM4_128_CBC, SM3_256, "sm4-128-cbc-sm3-256", SM4_CBC, SM3, 16, 32, 32, 16)
 
 #define foreach_crypto_combined_alg_ctr                                                            \
   _ (AES_128_CTR, SHA1_160, "aes-128-ctr-sha1-160", AES_CTR, SHA1, 16, 20, 64, 16)                 \
@@ -239,7 +247,9 @@ typedef enum
   _ (3DES_CBC, SHA2_512, "3des-cbc-sha2-512-icv32", TDES_CBC, SHA2, 24, 32, 128, 8)                \
   _ (AES_128_CBC, SHA2_512, "aes-128-cbc-sha2-512-icv32", AES_CBC, SHA2, 16, 32, 128, 16)          \
   _ (AES_192_CBC, SHA2_512, "aes-192-cbc-sha2-512-icv32", AES_CBC, SHA2, 24, 32, 128, 16)          \
-  _ (AES_256_CBC, SHA2_512, "aes-256-cbc-sha2-512-icv32", AES_CBC, SHA2, 32, 32, 128, 16)
+  _ (AES_256_CBC, SHA2_512, "aes-256-cbc-sha2-512-icv32", AES_CBC, SHA2, 32, 32, 128, 16)          \
+  _ (SM4_128_CBC, SM3_256, "sm4-128-cbc-sm3-256-icv12", SM4_CBC, SM3, 16, 12, 32, 16)              \
+  _ (SM4_128_CBC, SM3_256, "sm4-128-cbc-sm3-256-icv16", SM4_CBC, SM3, 16, 16, 32, 16)
 
 #define foreach_crypto_combined_fixed_alg_ctr                                                      \
   _ (AES_128_CTR, SHA1_160, "aes-128-ctr-sha1-160-icv12", AES_CTR, SHA1, 16, 12, 64, 16)           \
@@ -272,7 +282,10 @@ typedef enum
   _ (AES_CMAC, "aes-cmac")                                                                         \
   _ (MD5, "md5")                                                                                   \
   _ (SHA1, "sha-1")                                                                                \
-  _ (SHA2, "sha-2")
+  _ (SHA2, "sha-2")                                                                                \
+  _ (SM4_CBC, "sm4-cbc")                                                                           \
+  _ (SM4_GCM, "sm4-gcm")                                                                           \
+  _ (SM3, "sm3")
 
 typedef enum
 {

@@ -1435,7 +1435,8 @@ METHOD (kernel_ipsec_t, add_sa, status_t, private_kernel_vpp_ipsec_t *this,
   if ((data->enc_alg == ENCR_AES_CTR) ||
       (data->enc_alg == ENCR_AES_GCM_ICV8) ||
       (data->enc_alg == ENCR_AES_GCM_ICV12) ||
-      (data->enc_alg == ENCR_AES_GCM_ICV16))
+      (data->enc_alg == ENCR_AES_GCM_ICV16) ||
+      (data->enc_alg == ENCR_SM4_GCM_ICV16))
     {
       static const int SALT_SIZE =
 	4; /* See how enc_size is calculated at keymat_v2.derive_child_keys */
@@ -1521,6 +1522,12 @@ METHOD (kernel_ipsec_t, add_sa, status_t, private_kernel_vpp_ipsec_t *this,
     case ENCR_3DES:
       ca = IPSEC_API_CRYPTO_ALG_3DES_CBC;
       break;
+    case ENCR_SM4_CBC:
+      ca = IPSEC_API_CRYPTO_ALG_SM4_CBC_128;
+      break;
+    case ENCR_SM4_GCM_ICV16:
+      ca = IPSEC_API_CRYPTO_ALG_SM4_GCM_128;
+      break;
     default:
       DBG1 (DBG_KNL, "algorithm %N not supported by VPP!",
 	    encryption_algorithm_names, data->enc_alg);
@@ -1535,7 +1542,8 @@ METHOD (kernel_ipsec_t, add_sa, status_t, private_kernel_vpp_ipsec_t *this,
   if ((data->enc_alg == ENCR_AES_CTR) ||
       (data->enc_alg == ENCR_AES_GCM_ICV8) ||
       (data->enc_alg == ENCR_AES_GCM_ICV12) ||
-      (data->enc_alg == ENCR_AES_GCM_ICV16))
+      (data->enc_alg == ENCR_AES_GCM_ICV16) ||
+      (data->enc_alg == ENCR_SM4_GCM_ICV16))
     {
       memcpy (&mp->entry.salt, data->enc_key.ptr + mp->entry.crypto_key.length,
 	      4);
@@ -1563,6 +1571,12 @@ METHOD (kernel_ipsec_t, add_sa, status_t, private_kernel_vpp_ipsec_t *this,
       break;
     case AUTH_HMAC_SHA2_512_256:
       ia = IPSEC_API_INTEG_ALG_SHA_512_256;
+      break;
+    case AUTH_HMAC_SM3_96:
+      ia = IPSEC_API_INTEG_ALG_SM3_96;
+      break;
+    case AUTH_HMAC_SM3_128:
+      ia = IPSEC_API_INTEG_ALG_SM3_128;
       break;
     default:
       DBG1 (DBG_KNL, "algorithm %N not supported by VPP!",

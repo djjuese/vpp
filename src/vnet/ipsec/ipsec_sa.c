@@ -77,6 +77,18 @@ static const ipsec_sa_crypto_integ_map_t
     .block_align = 1,
     .is_hmac_only = 1,
   },
+  [IPSEC_CRYPTO_ALG_NONE][IPSEC_INTEG_ALG_SM3_96] = {
+    .alg = VNET_CRYPTO_ALG_SM3_256_ICV12,
+    .integ_icv_size = 12,
+    .block_align = 1,
+    .is_hmac_only = 1,
+  },
+  [IPSEC_CRYPTO_ALG_NONE][IPSEC_INTEG_ALG_SM3_128] = {
+    .alg = VNET_CRYPTO_ALG_SM3_256_ICV16,
+    .integ_icv_size = 16,
+    .block_align = 1,
+    .is_hmac_only = 1,
+  },
   [IPSEC_CRYPTO_ALG_3DES_CBC][IPSEC_INTEG_ALG_MD5_96] = {
     .alg = VNET_CRYPTO_ALG_3DES_CBC_MD5_ICV12,
     .integ_icv_size = 12,
@@ -395,6 +407,32 @@ static const ipsec_sa_crypto_integ_map_t
     .block_align = 1,
     .is_aead = 1,
     .is_ctr = 1,
+  },
+  [IPSEC_CRYPTO_ALG_SM4_GCM_128][IPSEC_INTEG_ALG_NONE] = {
+    .esn_alg = VNET_CRYPTO_ALG_SM4_128_GCM_ICV16_AAD12,
+    .alg = VNET_CRYPTO_ALG_SM4_128_GCM_ICV16_AAD8,
+    .integ_icv_size = 16,
+    .iv_size = 8,
+    .block_align = 1,
+    .is_aead = 1,
+    .is_ctr = 1,
+  },
+  [IPSEC_CRYPTO_ALG_SM4_CBC_128][IPSEC_INTEG_ALG_NONE] = {
+    .alg = VNET_CRYPTO_ALG_SM4_128_CBC,
+    .iv_size = 16,
+    .block_align = 16,
+  },
+  [IPSEC_CRYPTO_ALG_SM4_CBC_128][IPSEC_INTEG_ALG_SM3_96] = {
+    .alg = VNET_CRYPTO_ALG_SM4_128_CBC_SM3_256_ICV12,
+    .integ_icv_size = 12,
+    .iv_size = 16,
+    .block_align = 16,
+  },
+  [IPSEC_CRYPTO_ALG_SM4_CBC_128][IPSEC_INTEG_ALG_SM3_128] = {
+    .alg = VNET_CRYPTO_ALG_SM4_128_CBC_SM3_256_ICV16,
+    .integ_icv_size = 16,
+    .iv_size = 16,
+    .block_align = 16,
   },
   [IPSEC_CRYPTO_ALG_CHACHA20_POLY1305][IPSEC_INTEG_ALG_NONE] = {
     .esn_alg = VNET_CRYPTO_ALG_CHACHA20_POLY1305_ICV16_AAD12,

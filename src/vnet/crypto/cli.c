@@ -70,8 +70,10 @@ crypto_alg_iv_len (vnet_crypto_alg_data_t *ad)
       return 8;
     case VNET_CRYPTO_ALG_FAMILY_AES_CBC:
     case VNET_CRYPTO_ALG_FAMILY_AES_CTR:
+    case VNET_CRYPTO_ALG_FAMILY_SM4_CBC:
       return 16;
     case VNET_CRYPTO_ALG_FAMILY_AES_GCM:
+    case VNET_CRYPTO_ALG_FAMILY_SM4_GCM:
     case VNET_CRYPTO_ALG_FAMILY_AES_NULL_GMAC:
     case VNET_CRYPTO_ALG_FAMILY_CHACHA20_POLY1305:
       return 12;
@@ -80,6 +82,7 @@ crypto_alg_iv_len (vnet_crypto_alg_data_t *ad)
     case VNET_CRYPTO_ALG_FAMILY_MD5:
     case VNET_CRYPTO_ALG_FAMILY_SHA1:
     case VNET_CRYPTO_ALG_FAMILY_SHA2:
+    case VNET_CRYPTO_ALG_FAMILY_SM3:
     case VNET_CRYPTO_N_ALG_FAMILIES:
       return 0;
     }

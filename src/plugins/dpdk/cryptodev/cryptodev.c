@@ -50,6 +50,10 @@ static const cryptodev_alg_family_map_t cryptodev_alg_family_map[] = {
     .aead = RTE_CRYPTO_AEAD_AES_GCM,
     .aead_iv_len = 12,
   },
+  [VNET_CRYPTO_ALG_FAMILY_SM4_GCM] = {
+    .aead = RTE_CRYPTO_AEAD_SM4_GCM,
+    .aead_iv_len = 12,
+  },
   [VNET_CRYPTO_ALG_FAMILY_CHACHA20_POLY1305] = {
     .aead = RTE_CRYPTO_AEAD_CHACHA20_POLY1305,
     .aead_iv_len = 12,
@@ -63,6 +67,9 @@ static const cryptodev_alg_family_map_t cryptodev_alg_family_map[] = {
   [VNET_CRYPTO_ALG_FAMILY_AES_CBC] = {
     .cipher = RTE_CRYPTO_CIPHER_AES_CBC,
   },
+  [VNET_CRYPTO_ALG_FAMILY_SM4_CBC] = {
+    .cipher = RTE_CRYPTO_CIPHER_SM4_CBC,
+  },
   [VNET_CRYPTO_ALG_FAMILY_AES_CTR] = {
     .cipher = RTE_CRYPTO_CIPHER_AES_CTR,
   },
@@ -71,6 +78,9 @@ static const cryptodev_alg_family_map_t cryptodev_alg_family_map[] = {
   },
   [VNET_CRYPTO_ALG_FAMILY_SHA1] = {
     .auth = RTE_CRYPTO_AUTH_SHA1_HMAC,
+  },
+  [VNET_CRYPTO_ALG_FAMILY_SM3] = {
+    .auth = RTE_CRYPTO_AUTH_SM3_HMAC,
   },
   [VNET_CRYPTO_ALG_FAMILY_AES_NULL_GMAC] = {
     .auth = RTE_CRYPTO_AUTH_AES_GMAC,
@@ -119,6 +129,7 @@ cryptodev_get_auth_algo (vnet_crypto_alg_family_t family, u32 digest_len,
     {
     case VNET_CRYPTO_ALG_FAMILY_MD5:
     case VNET_CRYPTO_ALG_FAMILY_SHA1:
+    case VNET_CRYPTO_ALG_FAMILY_SM3:
     case VNET_CRYPTO_ALG_FAMILY_AES_NULL_GMAC:
       *algo = cryptodev_alg_family_map[family].auth;
       return 0;
