@@ -252,6 +252,7 @@ def conf(a, init, key, i):
     tsse {{
       load = yes
       use_hw_sm2 = yes
+      use_hw_sym = {'yes' if a.hw_sym else 'no'}
       simulate_sm2_cert_auth = no
       engine_tier = hs4
       max_instances = {a.instances}
@@ -408,6 +409,7 @@ if __name__ == '__main__':
     parser.add_argument('--serial', action='store_true')
     parser.add_argument('--shared', action='store_true')
     parser.add_argument('--gm', action='store_true')
+    parser.add_argument('--hw-sym', action='store_true')
     parser.add_argument('--external', action='store_true')
     parser.add_argument('--shards', type=int,choices=range(1,17),default=1)
     parser.add_argument('--resp-base', type=int, default=41)
@@ -439,4 +441,6 @@ if __name__ == '__main__':
         parser.error("Responder addresses exceed the lab /24")
     if args.resp_base <= 11 + args.shards - 1:
         parser.error("Responder addresses overlap initiator addresses")
+    if args.hw_sym and not args.gm:
+        parser.error("--hw-sym requires --gm")
     raise SystemExit(measure(args))

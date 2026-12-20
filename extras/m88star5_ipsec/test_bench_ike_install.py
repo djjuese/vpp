@@ -10,6 +10,8 @@ class Verification(unittest.TestCase):
         compile(bench.REMOTE, "gateway", "exec")
         self.assertIn("ike-ctl", bench.REMOTE)
         self.assertNotIn("swanctl", bench.REMOTE)
+        with open(bench.__file__) as src:
+            self.assertIn("use_hw_sym", src.read())
 
     def test_only_full_install_qualifies(self):
         a = SimpleNamespace(fake_kernel=False, no_spd=False, shared=False, total=100020)
