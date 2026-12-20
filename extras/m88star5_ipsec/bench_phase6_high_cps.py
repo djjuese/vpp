@@ -166,7 +166,7 @@ import subprocess, time
 t0 = time.monotonic()
 auth_ok = del_ok = inv = 0
 for _ in range(600):
-    out = subprocess.run(["swanctl", "--counters"], capture_output=True, text=True).stdout
+    out = subprocess.run(["ike-ctl", "counters"], capture_output=True, text=True).stdout
     for line in out.splitlines():
         if "ike-auth-out-resp" in line:
             auth_ok = int(line.split(":")[1].strip())
@@ -220,7 +220,7 @@ ho = 999
 last_est = -1
 stall = 0
 for _ in range(900):
-    out = subprocess.run(["swanctl", "--stats"], capture_output=True, text=True).stdout
+    out = subprocess.run(["ike-ctl", "stats"], capture_output=True, text=True).stdout
     for line in out.splitlines():
         if line.startswith("IKE_SAs:"):
             parts = line.split()
@@ -246,8 +246,8 @@ PYEOF
     time.sleep(1.0)  # allow final async VPP API replies to drain
     m97_sas = ssh(M97, "vppctl show ipsec sa | grep -c 'protocol:esp'").strip()
     m68_sas = ssh(M68, "vppctl show ipsec sa | grep -c 'protocol:esp'").strip()
-    m97_mem = ssh(M97, "swanctl --stats | grep mallinfo").strip()
-    m68_mem = ssh(M68, "swanctl --stats | grep mallinfo").strip()
+    m97_mem = ssh(M97, "ike-ctl stats | grep mallinfo").strip()
+    m68_mem = ssh(M68, "ike-ctl stats | grep mallinfo").strip()
     ssh(M97, "pkill -TERM -x charon || true; sleep 1.0")
     ssh(M68, "pkill -TERM -x charon || true; sleep 1.0")
     hw97 = ssh(M97, "grep -E 'tsse:.*shutdown' /var/log/charon.log || true").strip()

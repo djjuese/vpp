@@ -62,7 +62,7 @@
 --enable-vici --enable-load-tester --enable-counters --disable-kernel-netlink --disable-kernel-libipsec
 ```
 
-2. 从本目录构建增量包，第四个参数须为新目录。脚本只构建，不安装。沿用实验室已有的 `/tmp/cps13`，要求 root 独占写权限，具备 bin/charon、load-tester、socket-default、sha2 及配套系统插件挂载点。将生成目录中 bin 和 vpp_plugins 的文件放入两端同名目录。不要覆盖正在使用的库或宿主机挂载源。新版 TSSE 特意使用独立文件名 `libstrongswan-tsse.so.ike20`，脚本在私有挂载命名空间中优先加载该文件。
+2. 从本目录构建增量包，第四个参数须为新目录。脚本只构建，不安装。沿用实验室已有的 `/tmp/cps13`，要求 root 独占写权限，具备 bin/charon、load-tester、socket-default、sha2 及配套系统插件挂载点。将生成目录中 bin 和 vpp_plugins 的文件放入两端同名目录。另外把静态编译的 `ike-ctl` 放到两端 `/tmp/cps13/bin/ike-ctl`。压测通过 govici 读取 VICI，不再调用 `swanctl`。不要覆盖正在使用的库或宿主机挂载源。新版 TSSE 特意使用独立文件名 `libstrongswan-tsse.so.ike20`，脚本在私有挂载命名空间中优先加载该文件。
 
 ```sh
 bash build_ike_lab.sh /tmp/cps-work/vpp /tmp/cps-gw /tmp/ike20/ss /tmp/new-ike-lab

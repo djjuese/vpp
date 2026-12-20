@@ -29,11 +29,14 @@ def run(*cmd):
 def installation():
     out = run('vppctl','show','ipsec','installation')
     return list(map(int,re.search(r'async_esp_in=(\d+) async_esp_out=(\d+) protected_in=(\d+) protected_out=(\d+) sm4_gcm=(\d+) protect=(\d+) total_sa=(\d+)',out).groups()))
+ike_ctl='/tmp/cps13/bin/ike-ctl'
+if not Path(ike_ctl).is_file():
+    raise RuntimeError("Missing govici ike-ctl at %s"%ike_ctl)
 def uri(i):
     return 'unix:///tmp/cps13/test%d.vici'%i
 def stats(i):
-    out=run('swanctl','--stats','--uri',uri(i))
-    return list(map(int,re.search(r'IKE_SAs: (\d+) total, (\d+) half-open',out).groups()))
+    obj=json.loads(run(ike_ctl,'--json','--uri',uri(i),'stats'))
+    return [int(obj['ike_sas']), int(obj['half_open'])]
 def send(**data):
     print(json.dumps(data),flush=True)
 if subprocess.run(['pgrep','-x','charon|charon-systemd'],stdout=subprocess.DEVNULL).returncode != 1 or installation()!=[0]*7:
@@ -128,7 +131,7 @@ try:
     last=None
     activity=time.monotonic()
     # Wait for the last CHILD event before making per-shard VICI queries.
-    # Polling swanctl throughout the run perturbs both CPU and scheduling.
+    # Polling VICI throughout the run perturbs both CPU and scheduling.
     def complete(log):
         return bool(re.search(r'live CHILD_SAs=%d\b'%target,log.read_text()))
     pending=set(logs)
@@ -137,13 +140,15 @@ try:
         pending={l for l in pending if not complete(l)}
         if pending: time.sleep(.002)
     t_children=None if pending else time.monotonic()-t0
-    with ThreadPoolExecutor(max_workers=count+1) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         ring_status=pool.submit(run,'vppctl','show','ike-ring')
-        while True:
-            states=list(pool.map(stats,range(count)))
-            if states!=last: last=states; activity=time.monotonic()
-            if states==[[target,0]]*count or time.monotonic()>deadline or time.monotonic()-activity>12: break
-            time.sleep(.02)
+        remain=max(.1, deadline-time.monotonic())
+        wait=subprocess.run([ike_ctl,'--json','wait-sas','--socket-fmt','/tmp/cps13/test%d.vici',
+                             '--shards',str(count),'--expect',str(target),'--timeout','%.3fs'%remain],
+                            capture_output=True,text=True,timeout=remain+5)
+        wait_obj=json.loads(wait.stdout or '{}')
+        states=wait_obj.get('states') or []
+        if states!=last: last=states; activity=time.monotonic()
         t_ike=time.monotonic()-t0
         ring=ring_status.result().splitlines()[0]
     # A full scan of the SA and policy pools runs on VPP's API thread.
@@ -164,8 +169,7 @@ try:
     if input()!="verify": sys.exit(1)
     details=[]
     for i in range(count):
-        out=run("swanctl","--counters","--uri",uri(i))
-        details.append({k:int(v) for k,v in re.findall(r'(invalid-spi|ike-(?:auth|init)-[a-z-]+)\s*:\s*(\d+)',out)})
+        details.append({k:int(v) for k,v in json.loads(run(ike_ctl,'--json','--uri',uri(i),'counters')).items()})
     send(counters=details,children=[complete(l) for l in logs])
     if input()!="stop": sys.exit(1)
 finally:

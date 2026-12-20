@@ -161,7 +161,7 @@ import subprocess, time
 t0 = time.monotonic()
 auth_ok = del_ok = inv = 0
 for _ in range(360):
-    out = subprocess.run(["swanctl", "--counters"], capture_output=True, text=True).stdout
+            out = subprocess.run(["ike-ctl", "counters"], capture_output=True, text=True).stdout
     for line in out.splitlines():
         if "ike-auth-out-resp" in line:
             auth_ok = int(line.split(":")[1].strip())
@@ -215,7 +215,7 @@ t0 = time.monotonic()
 est = 0
 ho = 999
 for _ in range(600):
-    out = subprocess.run(["swanctl", "--stats"], capture_output=True, text=True).stdout
+        out = subprocess.run(["ike-ctl", "stats"], capture_output=True, text=True).stdout
     for line in out.splitlines():
         if line.startswith("IKE_SAs:"):
             parts = line.split()
@@ -233,8 +233,8 @@ PYEOF
     established, half_open, dt = int(kv["est"]), int(kv["ho"]), float(kv["dt"])
     m97_sas = ssh(M97, "vppctl show ipsec sa | grep -c 'protocol:esp'").strip()
     m68_sas = ssh(M68, "vppctl show ipsec sa | grep -c 'protocol:esp'").strip()
-    m97_mem = ssh(M97, "swanctl --stats | grep mallinfo").strip()
-    m68_mem = ssh(M68, "swanctl --stats | grep mallinfo").strip()
+    m97_mem = ssh(M97, "ike-ctl stats | grep mallinfo").strip()
+    m68_mem = ssh(M68, "ike-ctl stats | grep mallinfo").strip()
     print(
         f"RESULT {label}: established={established}/{total}, half_open={half_open}, "
         f"elapsed={dt:.2f}s, build_CPS={established/dt:.1f} tunnels/sec",

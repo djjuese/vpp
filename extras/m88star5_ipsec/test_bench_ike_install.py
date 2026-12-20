@@ -8,6 +8,8 @@ import bench_ike_install as bench
 class Verification(unittest.TestCase):
     def test_remote_syntax(self):
         compile(bench.REMOTE, "gateway", "exec")
+        self.assertIn("ike-ctl", bench.REMOTE)
+        self.assertNotIn("swanctl", bench.REMOTE)
 
     def test_only_full_install_qualifies(self):
         a = SimpleNamespace(fake_kernel=False, no_spd=False, shared=False, total=100020)
