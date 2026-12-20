@@ -452,9 +452,12 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
        */
       vector_rate = (f64) vlib_last_vectors_per_main_loop (vm);
       start_time = vlib_time_now (vm);
-      f64 burst_budget = (vector_rate < 1.0) ?
-			   ((am->vlib_api_rx_burst_us ? (f64) am->vlib_api_rx_burst_us : 500.0) * 1e-6) :
-			   10e-6;
+      /* Honor configured burst-us even while workers are busy with IKE.
+       * The old vector_rate>=1 path capped API drain at 10 us and starved
+       * SA/SPD installation during high-CPS setup. */
+      f64 burst_budget = am->vlib_api_rx_burst_us ?
+			   ((f64) am->vlib_api_rx_burst_us * 1e-6) :
+			   ((vector_rate < 1.0) ? 500e-6 : 10e-6);
       int budget_hit = 0;
 
       while (1)
@@ -480,16 +483,18 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
        * kernel-vpp / GoVPP socket clients) in round-robin bursts within the
        * same time budget. When multiple messages are queued in a burst,
        * amortize VPP's recursive worker-thread barrier across mini-batches
-       * of up to 32 messages (capped at 100 us) so high-CPS IPsec SA bursts
+       * bounded by barrier-batch and a time cap so high-CPS IPsec SA bursts
        * do not stop DPDK workers on every single SA message.
        */
       if (PREDICT_FALSE (!budget_hit && vec_len (am->vlib_private_rps)))
 	{
 	  u32 n_priv = vec_len (am->vlib_private_rps);
 	  u32 empty_streak = 0;
+          u32 streak = 0;
 	  u32 batch_cnt = 0;
 	  int barrier_held = 0;
 	  f64 barrier_start = 0.0;
+	  const f64 barrier_cap = vl_api_private_barrier_batch > 32 ? 250e-6 : 100e-6;
 
 	  while (empty_streak < n_priv)
 	    {
@@ -502,6 +507,12 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
 	      svm_region_t *rp = am->vlib_private_rps[cur_idx];
 	      svm_queue_t *pq = vl_shmem_get_input_queue ((void *) rp->user_ctx);
 
+              if (!pq->cursize)
+                {
+                  streak = 0;
+                  empty_streak++;
+                  continue;
+                }
 	      if (vl_api_private_barrier_batch > 1 && !barrier_held && pq->cursize >= 2 &&
 		  vlib_num_workers () > 0)
 		{
@@ -518,7 +529,7 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
 		  if (barrier_held)
 		    {
 		      batch_cnt++;
-		      if (batch_cnt >= vl_api_private_barrier_batch || (now_t - barrier_start) > 100e-6)
+		      if (batch_cnt >= vl_api_private_barrier_batch || (now_t - barrier_start) > barrier_cap)
 			{
 			  vl_msg_api_barrier_release ();
 			  barrier_held = 0;
@@ -529,6 +540,15 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
 		      budget_hit = 1;
 		      break;
 		    }
+                  /* Prefer adjacent descriptors from a busy private segment
+                   * while retaining bounded round-robin service. A handler
+                   * can detach the segment, so never reuse pq here. */
+                  if (vl_api_private_barrier_batch > 32 && ++streak < 8 &&
+                      cur_idx < vec_len (am->vlib_private_rps) &&
+                      am->vlib_private_rps[cur_idx] == rp)
+                    private_segment_rotor = cur_idx;
+                  else
+                    streak = 0;
 		}
 	      else
 		{
@@ -542,6 +562,8 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
       if (budget_hit)
 	{
 	  int index = SLEEP_400_US;
+          /* The public queue can be empty while private work remains. */
+          vm->api_queue_nonempty = 1;
 	  if (vector_rate > 40.0)
 	    sleep_time = 400e-6;
 	  else if (vector_rate > 20.0)

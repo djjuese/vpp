@@ -502,6 +502,39 @@ VLIB_CLI_COMMAND (show_ipsec_command, static) = {
   .handler = show_ipsec_command_fn,
 };
 
+/* Reserve storage after worker initialization, before the first SA.
+ * No entry is made live and no crypto or policy operation runs here. */
+static clib_error_t *
+ipsec_reserve_command_fn (vlib_main_t *vm, cli_ctx_t *ctx)
+{
+  ipsec_main_t *im = &ipsec_main;
+  u32 n = cli_u64 (ctx, "entries", 0);
+
+  if (!n || n > (1u << 20))
+    return clib_error_return (0, "expected 1..1048576 entries");
+  if (vec_len (im->sa_pool) || vec_len (im->policies))
+    return clib_error_return (0, "reserve before installing SAs or policies");
+
+  pool_alloc_aligned (im->sa_pool, n, CLIB_CACHE_LINE_BYTES);
+  pool_alloc (im->policies, n);
+  vec_alloc (im->inb_sa_runtimes, n);
+  vec_alloc (im->outb_sa_runtimes, n);
+  im->sa_index_by_sa_id = hash_resize (im->sa_index_by_sa_id, 2 * n);
+  hash_set_flags (im->sa_index_by_sa_id, HASH_FLAG_NO_AUTO_SHRINK);
+  vlib_validate_combined_counter (&ipsec_sa_counters, n - 1);
+  for (int i = 0; i < IPSEC_SA_N_ERRORS; i++)
+    vlib_validate_simple_counter (&ipsec_sa_err_counters[i], n - 1);
+  vlib_validate_combined_counter (&ipsec_spd_policy_counters, n - 1);
+  return 0;
+}
+
+VLIB_CLI_COMMAND (ipsec_reserve_command, static) = {
+  .path = "ipsec reserve",
+  .short_help = "Preallocate SA and policy capacity before first use",
+  .args = CLI_ARGS (CLI_VALUE ("entries", cli_type_u32)),
+  .handler = ipsec_reserve_command_fn,
+};
+
 /* Avoid formatting all keys, selectors and counters when checking a
  * large installation. Only count protect policies referencing a live
  * async ESP SA in the correct direction, once per SA. */

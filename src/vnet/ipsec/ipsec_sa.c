@@ -927,8 +927,19 @@ ipsec_sa_add_and_lock (u32 id, u32 spi, ipsec_protocol_t proto,
 
   key_alg = ((flags & IPSEC_SA_FLAG_USE_ESN) && m->esn_alg) ? m->esn_alg : m->alg;
 
-  if (getrandom (rand, sizeof (rand), 0) != sizeof (rand))
-    return VNET_API_ERROR_INIT_FAILED;
+  /* One independent OS-generated seed pair per SA. Keep refills within
+   * getrandom's 256-byte small-read guarantee. */
+  static _Thread_local u64 seeds[16][2];
+  static _Thread_local unsigned remaining;
+  if (PREDICT_FALSE (!remaining))
+    {
+      if (getrandom (seeds, sizeof (seeds), 0) != sizeof (seeds))
+        return VNET_API_ERROR_INIT_FAILED;
+      remaining = ARRAY_LEN (seeds);
+    }
+  remaining--;
+  clib_memcpy_fast (rand, seeds[remaining], sizeof (rand));
+  explicit_bzero (seeds[remaining], sizeof (rand));
 
   pool_get_aligned_zero (im->sa_pool, sa, CLIB_CACHE_LINE_BYTES);
   sa_index = sa - im->sa_pool;
@@ -947,9 +958,12 @@ ipsec_sa_add_and_lock (u32 id, u32 spi, ipsec_protocol_t proto,
   irt_sz += anti_replay_window_size / 8;
   irt_sz = round_pow2 (irt_sz, CLIB_CACHE_LINE_BYTES);
 
-  irt = clib_mem_alloc_aligned (irt_sz, alignof (ipsec_sa_inb_rt_t));
-  ort = clib_mem_alloc_aligned (sizeof (ipsec_sa_outb_rt_t),
-				alignof (ipsec_sa_outb_rt_t));
+  /* Both runtimes have exactly the SA lifetime. Keep the variable-length
+   * replay window in the first, cache-line-rounded part of one allocation. */
+  STATIC_ASSERT (alignof (ipsec_sa_outb_rt_t) <= CLIB_CACHE_LINE_BYTES,
+                 "outbound SA alignment");
+  irt = clib_mem_alloc_aligned (irt_sz + sizeof (*ort), CLIB_CACHE_LINE_BYTES);
+  ort = (ipsec_sa_outb_rt_t *) ((u8 *) irt + irt_sz);
   im->inb_sa_runtimes[sa_index] = irt;
   im->outb_sa_runtimes[sa_index] = ort;
 
@@ -1101,7 +1115,6 @@ fail:
   if (sa->ctx)
     vnet_crypto_ctx_destroy (vm, sa->ctx);
   clib_mem_free (irt);
-  clib_mem_free (ort);
   im->inb_sa_runtimes[sa_index] = 0;
   im->outb_sa_runtimes[sa_index] = 0;
   fib_node_unlock (&sa->node);
@@ -1133,14 +1146,23 @@ ipsec_sa_del (ipsec_sa_t * sa)
 
   if (ipsec_sa_is_set_IS_TUNNEL (sa) && !ipsec_sa_is_set_IS_INBOUND (sa))
     dpo_reset (&ort->dpo);
-  foreach_pointer (p, irt, ort)
-    if (p)
-      clib_mem_free (p);
+  clib_mem_free (irt);
 
   im->inb_sa_runtimes[sa_index] = 0;
   im->outb_sa_runtimes[sa_index] = 0;
 
   pool_put (im->sa_pool, sa);
+
+  /* A complete drain leaves a LIFO stack in deletion order (typically
+   * hashed IKE IDs). Restore sequential reuse for the next burst. No
+   * live indices or bitmap bits change. */
+  if (pool_elts (im->sa_pool) == 0 && vec_len (im->sa_pool) >= 4096)
+    {
+      u32 *free_ids = pool_header (im->sa_pool)->free_indices;
+      u32 n = vec_len (free_ids);
+      for (u32 i = 0; i < n; i++)
+        free_ids[i] = n - 1 - i;
+    }
 }
 
 int

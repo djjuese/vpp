@@ -64,6 +64,7 @@ struct private_vac_t
    */
   int api_queue_retries;
   int api_queue_retry_us;
+  int reply_poll_us;
 
   /**
    * True if connected to VPP vlib
@@ -311,9 +312,9 @@ vac_rx_thread_fn (private_vac_t *this)
   api_main_t *am = vlibapi_get_main ();
   vl_api_memclnt_keepalive_t *mp;
   vl_api_memclnt_keepalive_reply_t *rmp;
-  vl_shmem_hdr_t *shmem_hdr;
   uword msg;
 
+  vl_api_memclnt_keepalive_reply_t *pending = NULL;
   q = am->vl_input_queue;
 
   const u16 msg_id_rx_thread_exit =
@@ -327,13 +328,25 @@ vac_rx_thread_fn (private_vac_t *this)
 
   while (TRUE)
     {
-      while (!svm_queue_sub (q, (u8 *) &msg, SVM_Q_WAIT, 0))
+      /* Never block the only RX thread on the opposite queue. VPP may
+       * itself be waiting for us to free a slot in the reply queue. */
+      if (pending &&
+          !svm_queue_add (vl_shmem_get_input_queue (am->shmem_hdr), (u8 *) &pending, 1))
+        pending = NULL;
+      if (svm_queue_sub (q, (u8 *) &msg, pending || this->reply_poll_us ?
+                         SVM_Q_NOWAIT : SVM_Q_WAIT, 0))
+        {
+          usleep (pending ? 10 : this->reply_poll_us);
+          continue;
+        }
 	{
 	  u16 id = ntohs (*((u16 *) msg));
 
 	  if (msg_id_rx_thread_exit == id)
 	    {
-	      vl_msg_api_free ((void *) msg);
+	      if (pending)
+                vl_msg_api_free (pending);
+              vl_msg_api_free ((void *) msg);
 	      DBG3 (DBG_KNL, "vac received rx thread exit [%d]",
 		    msg_id_rx_thread_exit);
 	      thread_exit (NULL);
@@ -364,8 +377,10 @@ vac_rx_thread_fn (private_vac_t *this)
 		(u8 *) "memclnt_keepalive_reply_e8d4e804");
 	      rmp->_vl_msg_id = ntohs (msg_id);
 	      rmp->context = mp->context;
-	      shmem_hdr = am->shmem_hdr;
-	      vl_msg_api_send_shmem (vl_shmem_get_input_queue (shmem_hdr), (u8 *) &rmp);
+	      /* A newer keepalive supersedes any still pending heartbeat. */
+              if (pending)
+                vl_msg_api_free (pending);
+              pending = rmp;
 	      vl_msg_api_free ((void *) msg);
 	      DBG3 (DBG_KNL, "vac received keepalive %d",
 		    msg_id_memclnt_keepalive);
@@ -664,7 +679,13 @@ vac_create (char *name)
     }
 
   /* Messages are exchanged through a private memfd region, own rx thread */
-  if (vl_socket_client_init_shm (0, 0 /* no rx pthread */))
+  int depth = lib->settings->get_int (lib->settings,
+    "%s.plugins.kernel-vpp.reply_queue_length", 32, lib->ns);
+  this->reply_poll_us = lib->settings->get_int (lib->settings,
+    "%s.plugins.kernel-vpp.reply_poll_us", 0, lib->ns);
+  if (depth < 32 || depth > 65536 || this->reply_poll_us < 0 ||
+      this->reply_poll_us > 10000 || vl_socket_client_map_shm () ||
+      vl_client_connect_to_vlib_no_rx_pthread_no_map ("pvt", name, depth))
     {
       DBG1 (DBG_KNL, "vac unable to set up the shared memory region");
       vl_socket_client_disconnect ();
@@ -672,6 +693,7 @@ vac_create (char *name)
       return NULL;
     }
 
+  vl_socket_client_enable_disable (0);
   this->connected_to_vlib = TRUE;
 
   this->rx = thread_create ((thread_main_t) vac_rx_thread_fn, this);

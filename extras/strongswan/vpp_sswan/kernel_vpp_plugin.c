@@ -53,14 +53,24 @@ METHOD (plugin_t, get_name, char *, private_kernel_vpp_plugin_t *this)
 METHOD (plugin_t, get_features, int, private_kernel_vpp_plugin_t *this,
 	plugin_feature_t *features[])
 {
-  static plugin_feature_t f[] = {
+  static plugin_feature_t f_ipsec[] = {
     PLUGIN_CALLBACK (kernel_ipsec_register, kernel_vpp_ipsec_create),
     PLUGIN_PROVIDE (CUSTOM, "kernel-ipsec"),
     PLUGIN_CALLBACK (kernel_net_register, kernel_vpp_net_create),
     PLUGIN_PROVIDE (CUSTOM, "kernel-net"),
   };
-  *features = f;
-  return countof (f);
+  static plugin_feature_t f_net[] = {
+    PLUGIN_CALLBACK (kernel_net_register, kernel_vpp_net_create),
+    PLUGIN_PROVIDE (CUSTOM, "kernel-net"),
+  };
+  if (lib->settings->get_bool(lib->settings,
+        "%s.plugins.kernel-vpp.provide_ipsec", TRUE, lib->ns))
+    {
+      *features = f_ipsec;
+      return countof (f_ipsec);
+    }
+  *features = f_net;
+  return countof (f_net);
 }
 
 METHOD (plugin_t, destroy, void, private_kernel_vpp_plugin_t *this)

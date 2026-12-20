@@ -1124,7 +1124,7 @@ manage_policy (private_kernel_vpp_ipsec_t *this, bool add,
   status_t rv = FAILED;
   uint32_t priority, auto_priority;
   chunk_t src_from, src_to, dst_from, dst_to;
-  host_t *src = NULL, *dst = NULL, *addr = NULL;
+  host_t *addr = NULL;
   vl_api_ipsec_spd_entry_add_del_t mp_buf;
   vl_api_ipsec_spd_entry_add_del_t *mp = &mp_buf;
   vl_api_ipsec_spd_entry_add_del_reply_t *rmp = NULL;
@@ -1320,22 +1320,22 @@ resolve_sa:
     {
       src_from = id->src_ts->get_from_address (id->src_ts);
       src_to = id->src_ts->get_to_address (id->src_ts);
-      src = host_create_from_chunk (is_ipv6 ? AF_INET6 : AF_INET, src_to, 0);
       dst_from = id->dst_ts->get_from_address (id->dst_ts);
       dst_to = id->dst_ts->get_to_address (id->dst_ts);
-      dst = host_create_from_chunk (is_ipv6 ? AF_INET6 : AF_INET, dst_to, 0);
     }
   else
     {
       dst_from = id->src_ts->get_from_address (id->src_ts);
       dst_to = id->src_ts->get_to_address (id->src_ts);
-      dst = host_create_from_chunk (is_ipv6 ? AF_INET6 : AF_INET, dst_from, 0);
       src_from = id->dst_ts->get_from_address (id->dst_ts);
       src_to = id->dst_ts->get_to_address (id->dst_ts);
-      src = host_create_from_chunk (is_ipv6 ? AF_INET6 : AF_INET, src_from, 0);
     }
 
-  if (src->is_anyaddr (src) && dst->is_anyaddr (dst))
+  /* Preserve the host_t any-address test for both address families. */
+  uint8_t zeros[16] = { 0 };
+  chunk_t any = chunk_create (zeros, is_ipv6 ? 16 : 4);
+  if (chunk_equals (id->dir == POLICY_OUT ? src_to : src_from, any) &&
+      chunk_equals (id->dir == POLICY_OUT ? dst_to : dst_from, any))
     {
       memset (mp->entry.local_address_stop.un.ip6, 0xFF, 16);
       memset (mp->entry.remote_address_stop.un.ip6, 0xFF, 16);
@@ -1415,10 +1415,6 @@ resolve_sa:
 error:
   if (out != NULL)
     free (out);
-  if (src != NULL)
-    src->destroy (src);
-  if (dst != NULL)
-    dst->destroy (dst);
   if (interface != NULL)
     free (interface);
   if (locked)
