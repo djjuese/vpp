@@ -1144,6 +1144,12 @@ api_queue_config_fn (vlib_main_t *vm, unformat_input_t *input)
 	  else
 	    clib_warning ("vlib input queue length %d too small, ignored", nitems);
 	}
+      else if (unformat (input, "barrier-batch %d", &nitems))
+	{
+	  if (nitems > 32)
+	    return clib_error_return (0, "barrier-batch exceeds 32");
+	  vl_api_private_barrier_batch = nitems;
+	}
       else if (unformat (input, "burst-us %d", &nitems))
 	{
 	  if (nitems >= 10 && nitems <= 50000)

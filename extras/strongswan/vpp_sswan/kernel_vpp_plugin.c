@@ -95,7 +95,9 @@ kernel_vpp_plugin_create ()
         },
     );
 
-  this->vac = vac_create ("strongswan");
+  char *client_name = lib->settings->get_str (
+    lib->settings, "%s.plugins.kernel-vpp.client_name", "strongswan", lib->ns);
+  this->vac = vac_create (client_name);
   if (!this->vac)
     {
       DBG1 (DBG_KNL, "vac_create failed");

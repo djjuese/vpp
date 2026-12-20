@@ -19,6 +19,8 @@
 #include <vlibapi/api.h>
 #include <vlib/api/api.h>
 #include <vlib/api/internal.h>
+
+u32 vl_api_private_barrier_batch;
 #include <vlibapi/api_helper_macros.h>
 
 VLIB_REGISTER_LOG_CLASS (api_log, static) = {
@@ -476,12 +478,18 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
       /*
        * Drain private memfd shared-memory API segments (e.g. strongSwan
        * kernel-vpp / GoVPP socket clients) in round-robin bursts within the
-       * same time budget rather than 1 msg per suspend.
+       * same time budget. When multiple messages are queued in a burst,
+       * amortize VPP's recursive worker-thread barrier across mini-batches
+       * of up to 32 messages (capped at 100 us) so high-CPS IPsec SA bursts
+       * do not stop DPDK workers on every single SA message.
        */
       if (PREDICT_FALSE (!budget_hit && vec_len (am->vlib_private_rps)))
 	{
 	  u32 n_priv = vec_len (am->vlib_private_rps);
 	  u32 empty_streak = 0;
+	  u32 batch_cnt = 0;
+	  int barrier_held = 0;
+	  f64 barrier_start = 0.0;
 
 	  while (empty_streak < n_priv)
 	    {
@@ -490,10 +498,33 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
 		break;
 	      if (private_segment_rotor >= n_priv)
 		private_segment_rotor = 0;
-	      if (vl_mem_api_handle_msg_private (vm, node, private_segment_rotor++) == 0)
+	      u32 cur_idx = private_segment_rotor++;
+	      svm_region_t *rp = am->vlib_private_rps[cur_idx];
+	      svm_queue_t *pq = vl_shmem_get_input_queue ((void *) rp->user_ctx);
+
+	      if (vl_api_private_barrier_batch > 1 && !barrier_held && pq->cursize >= 2 &&
+		  vlib_num_workers () > 0)
+		{
+		  vl_msg_api_barrier_sync ();
+		  barrier_held = 1;
+		  batch_cnt = 0;
+		  barrier_start = vlib_time_now (vm);
+		}
+
+	      if (vl_mem_api_handle_msg_private (vm, node, cur_idx) == 0)
 		{
 		  empty_streak = 0;
-		  if (vlib_time_now (vm) > start_time + burst_budget)
+		  f64 now_t = vlib_time_now (vm);
+		  if (barrier_held)
+		    {
+		      batch_cnt++;
+		      if (batch_cnt >= vl_api_private_barrier_batch || (now_t - barrier_start) > 100e-6)
+			{
+			  vl_msg_api_barrier_release ();
+			  barrier_held = 0;
+			}
+		    }
+		  if (now_t > start_time + burst_budget)
 		    {
 		      budget_hit = 1;
 		      break;
@@ -504,6 +535,8 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
 		  empty_streak++;
 		}
 	    }
+	  if (barrier_held)
+	    vl_msg_api_barrier_release ();
 	}
 
       if (budget_hit)

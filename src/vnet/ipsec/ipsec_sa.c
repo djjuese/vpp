@@ -971,11 +971,19 @@ ipsec_sa_add_and_lock (u32 id, u32 spi, ipsec_protocol_t proto,
   fib_node_init (&sa->node, FIB_NODE_TYPE_IPSEC_SA);
   fib_node_lock (&sa->node);
 
-  vlib_validate_combined_counter (&ipsec_sa_counters, sa_index);
+  /* These vectors grow together. Reserve a block on the main thread so
+   * installing adjacent SAs does not switch the stats heap for every
+   * error counter on every worker. Reused indices still need zeroing. */
+  if (!ipsec_sa_counters.counters || sa_index >= vec_len (ipsec_sa_counters.counters[0]))
+    {
+      u32 last = sa_index | 63;
+      vlib_validate_combined_counter (&ipsec_sa_counters, last);
+      for (int i = 0; i < IPSEC_SA_N_ERRORS; i++)
+	vlib_validate_simple_counter (&ipsec_sa_err_counters[i], last);
+    }
   vlib_zero_combined_counter (&ipsec_sa_counters, sa_index);
   for (int i = 0; i < IPSEC_SA_N_ERRORS; i++)
     {
-      vlib_validate_simple_counter (&ipsec_sa_err_counters[i], sa_index);
       vlib_zero_simple_counter (&ipsec_sa_err_counters[i], sa_index);
     }
 

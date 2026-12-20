@@ -55,7 +55,7 @@ struct private_vac_t
   vac_t public;
 
   /**
-   * Timeout for VPP API replies, in ms
+   * Timeout for VPP API replies, in seconds
    */
   uint16_t read_timeout;
 
@@ -96,11 +96,6 @@ struct private_vac_t
   condvar_t *resume_cv;
 
   /**
-   * Condition variable rx thread terminate
-   */
-  condvar_t *terminate_cv;
-
-  /**
    * Mutex to lock send VPP API message entries
    */
   mutex_t *entries_lock;
@@ -128,6 +123,7 @@ struct private_vac_t
   /**
    * Optional callback invoked for async fire-and-batch API replies
    */
+  mutex_t *async_lock;
   event_cb_t async_reply_cb;
   void *async_reply_ctx;
 };
@@ -252,8 +248,10 @@ vac_api_handler (private_vac_t *this, void *msg)
    * without touching entries_lock or condvars. */
   if (seq & 0x80000000u)
     {
+      this->async_lock->lock (this->async_lock);
       if (this->async_reply_cb)
 	this->async_reply_cb ((char *) msg, l, this->async_reply_ctx);
+      this->async_lock->unlock (this->async_lock);
       vac_free (msg);
       return;
     }
@@ -336,9 +334,6 @@ vac_rx_thread_fn (private_vac_t *this)
 	  if (msg_id_rx_thread_exit == id)
 	    {
 	      vl_msg_api_free ((void *) msg);
-	      this->queue_lock->lock (this->queue_lock);
-	      this->terminate_cv->signal (this->terminate_cv);
-	      this->queue_lock->unlock (this->queue_lock);
 	      DBG3 (DBG_KNL, "vac received rx thread exit [%d]",
 		    msg_id_rx_thread_exit);
 	      thread_exit (NULL);
@@ -391,21 +386,13 @@ METHOD (vac_t, destroy, void, private_vac_t *this)
 	{
 	  api_main_t *am = vlibapi_get_main ();
 	  vl_api_rx_thread_exit_t *ep;
-	  bool timed_out;
 	  ep = vl_msg_api_alloc (sizeof (*ep));
 	  memset (ep, 0, sizeof (*ep));
 	  u16 msg_id =
 	    vl_msg_api_get_msg_index ((u8 *) "rx_thread_exit_c3a3a452");
 	  ep->_vl_msg_id = ntohs (msg_id);
 	  vl_msg_api_send_shmem (am->vl_input_queue, (u8 *) &ep);
-	  this->queue_lock->lock (this->queue_lock);
-	  timed_out = this->terminate_cv->timed_wait (this->terminate_cv,
-						      this->queue_lock, 5000);
-	  this->queue_lock->unlock (this->queue_lock);
-	  if (timed_out)
-	    this->rx->cancel (this->rx);
-	  else
-	    this->rx->join (this->rx);
+	  this->rx->join (this->rx);
 	}
       vl_socket_client_disconnect ();
     }
@@ -413,10 +400,10 @@ METHOD (vac_t, destroy, void, private_vac_t *this)
   this->queue_lock->destroy (this->queue_lock);
   this->suspend_cv->destroy (this->suspend_cv);
   this->resume_cv->destroy (this->resume_cv);
-  this->terminate_cv->destroy (this->terminate_cv);
   this->entries->destroy (this->entries);
   this->entries_lock->destroy (this->entries_lock);
   this->events->destroy (this->events);
+  this->async_lock->destroy (this->async_lock);
   this->events_lock->destroy (this->events_lock);
 
   vac = NULL;
@@ -430,13 +417,13 @@ static status_t
 vac_write (private_vac_t *this, char *p, int l, uint32_t ctx)
 {
   api_main_t *am = vlibapi_get_main ();
-  vl_api_header_t *mp = vl_msg_api_alloc (l);
-  memset (mp, 0, sizeof (*mp));
+  vl_api_header_t *mp;
   svm_queue_t *q;
 
   if (!this->connected_to_vlib)
     return FAILED;
 
+  mp = vl_msg_api_alloc (l);
   if (!mp)
     return FAILED;
 
@@ -447,9 +434,9 @@ vac_write (private_vac_t *this, char *p, int l, uint32_t ctx)
   /* Configurable backpressure retry if VPP's shared-memory API queue is full */
   for (int retry = 0; retry < this->api_queue_retries; retry++)
     {
-      if (!svm_queue_add (q, (u8 *) &mp, 0))
+      if (!svm_queue_add (q, (u8 *) &mp, 1))
 	return SUCCESS;
-      if (this->api_queue_retry_us > 0)
+      if (retry >= 8 && this->api_queue_retry_us > 0)
 	usleep (this->api_queue_retry_us);
     }
   DBG1 (DBG_KNL, "vac vpe_api_write failed (queue full)");
@@ -476,7 +463,10 @@ send_vac (private_vac_t *this, char *in, int in_len, char **out, int *out_len,
 	  bool is_dump)
 {
   entry_t *entry;
-  uint32_t ctx = ref_get (&this->seq);
+  uint32_t ctx;
+  do
+    ctx = ref_get (&this->seq) & 0x7fffffffu;
+  while (!ctx);
   uintptr_t seq = (uintptr_t) ctx;
   rmsgbuf_t *rmsg;
   char *ptr;
@@ -487,30 +477,23 @@ send_vac (private_vac_t *this, char *in, int in_len, char **out, int *out_len,
 	.rmsgs = array_create (0, 0), .is_dump = is_dump, );
   this->entries->put (this->entries, (void *) seq, entry);
 
-  if (vac_write (this, in, in_len, ctx))
+  /* RX must keep draining replies while the request queue is full. */
+  this->entries_lock->unlock (this->entries_lock);
+  status_t rv = vac_write (this, in, in_len, ctx);
+  if (rv == SUCCESS && is_dump)
     {
-      destroy_entry (entry);
-      this->entries_lock->unlock (this->entries_lock);
-      return FAILED;
+      vl_api_control_ping_t ping = { 0 };
+      ping._vl_msg_id = htons (
+        vl_msg_api_get_msg_index ((u8 *) "control_ping_51077d14"));
+      rv = vac_write (this, (char *) &ping, sizeof (ping), ctx);
     }
-
-  if (is_dump)
+  this->entries_lock->lock (this->entries_lock);
+  if (rv != SUCCESS)
     {
-      vl_api_control_ping_t *mp;
-      status_t rv;
-      mp = vl_msg_api_alloc (sizeof (*mp));
-      memset (mp, 0, sizeof (*mp));
-      u16 msg_id = vl_msg_api_get_msg_index ((u8 *) "control_ping_51077d14");
-      mp->_vl_msg_id = ntohs (msg_id);
-      rv = vac_write (this, (char *) mp, sizeof (*mp), ctx);
-      vl_msg_api_free (mp);
-      if (rv)
-	{
-	  DBG2 (DBG_KNL, "vac_write VL_API_CONTROL_PING failed");
-	  destroy_entry (entry);
-	  this->entries_lock->unlock (this->entries_lock);
-	  return FAILED;
-	}
+      this->entries->remove (this->entries, (void *) seq);
+      this->entries_lock->unlock (this->entries_lock);
+      destroy_entry (entry);
+      return FAILED;
     }
 
   while (!entry->complete)
@@ -580,8 +563,22 @@ METHOD (vac_t, vac_send_async, status_t, private_vac_t *this, char *in,
 METHOD (vac_t, vac_set_async_reply_cb, void, private_vac_t *this,
 	event_cb_t cb, void *ctx)
 {
+  if (!cb)
+    {
+      /* Order the final deletes before callback teardown on the same queue. */
+      vl_api_control_ping_t ping = { 0 };
+      char *out = NULL;
+      int len;
+      ping._vl_msg_id = htons (
+        vl_msg_api_get_msg_index ((u8 *) "control_ping_51077d14"));
+      if (send_vac (this, (char *) &ping, sizeof (ping), &out, &len, FALSE))
+        DBG1 (DBG_KNL, "vac failed to drain async replies");
+      free (out);
+    }
+  this->async_lock->lock (this->async_lock);
   this->async_reply_cb = cb;
   this->async_reply_ctx = ctx;
+  this->async_lock->unlock (this->async_lock);
 }
 
 METHOD (vac_t, register_event, status_t, private_vac_t *this, char *in,
@@ -593,19 +590,30 @@ METHOD (vac_t, register_event, status_t, private_vac_t *this, char *in,
   uintptr_t id = (uintptr_t) event_id;
   event_t *event;
 
-  if (vac->send (vac, in, in_len, &out, &out_len))
+  status_t status = vac->send (vac, in, in_len, &out, &out_len);
+  vl_msg_api_free (in);
+  if (status != SUCCESS)
     return FAILED;
   rmp = (void *) out;
   if (rmp->retval)
-    return FAILED;
+    {
+      free (out);
+      return FAILED;
+    }
   free (out);
-  vl_msg_api_free (in);
   this->events_lock->lock (this->events_lock);
   INIT (event, .cb = cb, .ctx = ctx, );
   this->events->put (this->events, (void *) id, event);
   this->events_lock->unlock (this->events_lock);
 
   return SUCCESS;
+}
+
+METHOD (vac_t, unregister_event, void, private_vac_t *this, uint16_t event_id)
+{
+  this->events_lock->lock (this->events_lock);
+  free (this->events->remove (this->events, (void *) (uintptr_t) event_id));
+  this->events_lock->unlock (this->events_lock);
 }
 
 vac_t *
@@ -621,6 +629,7 @@ vac_create (char *name)
                     .send_async = _vac_send_async,
                     .set_async_reply_cb = _vac_set_async_reply_cb,
                     .register_event = _register_event,
+            .unregister_event = _unregister_event,
             },
             .rx_is_running = FALSE,
             .read_timeout = lib->settings->get_int(lib->settings,
@@ -632,12 +641,12 @@ vac_create (char *name)
             .queue_lock = mutex_create(MUTEX_TYPE_DEFAULT),
             .suspend_cv = condvar_create(CONDVAR_TYPE_DEFAULT),
             .resume_cv = condvar_create(CONDVAR_TYPE_DEFAULT),
-            .terminate_cv = condvar_create(CONDVAR_TYPE_DEFAULT),
             .entries_lock = mutex_create(MUTEX_TYPE_RECURSIVE),
             .entries = hashtable_create(hashtable_hash_ptr, hashtable_equals_ptr, 256),
             .events_lock = mutex_create(MUTEX_TYPE_DEFAULT),
             .events = hashtable_create(hashtable_hash_ptr, hashtable_equals_ptr, 16),
             .seq = 0,
+            .async_lock = mutex_create(MUTEX_TYPE_DEFAULT),
             .async_reply_cb = NULL,
             .async_reply_ctx = NULL,
     );

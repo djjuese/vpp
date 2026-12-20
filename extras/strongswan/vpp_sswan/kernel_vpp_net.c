@@ -21,6 +21,7 @@
 #include <vlib/api/api.h>
 #include <threading/thread.h>
 #include <threading/mutex.h>
+#include <threading/condvar.h>
 
 #define vl_typedefs
 /* Include the (first) vlib-api API definition layer */
@@ -67,6 +68,9 @@ struct private_kernel_vpp_net_t
    * Inteface update thread
    */
   thread_t *net_update;
+  condvar_t *wake;
+  bool stopping;
+  unsigned int generation;
 
   /**
    * TRUE if interface events enabled
@@ -159,6 +163,7 @@ manage_route (private_kernel_vpp_net_t *this, bool add, chunk_t dst,
   vl_api_ip_route_add_del_reply_t *rmp;
   vl_api_fib_path_t *apath;
   bool exists = FALSE;
+  u32 route_index = ~0;
 
   for (int i = 0; i < N_RETRY_GET_IF; i++)
     {
@@ -168,6 +173,7 @@ manage_route (private_kernel_vpp_net_t *this, bool add, chunk_t dst,
 	{
 	  if (streq (name, entry->if_name))
 	    {
+	      route_index = entry->index;
 	      exists = TRUE;
 	      break;
 	    }
@@ -198,7 +204,7 @@ manage_route (private_kernel_vpp_net_t *this, bool add, chunk_t dst,
   mp->route.prefix.len = prefixlen;
   mp->route.n_paths = 1;
   apath = &mp->route.paths[0];
-  apath->sw_if_index = ntohl (entry->index);
+  apath->sw_if_index = htonl (route_index);
   apath->rpf_id = ~0;
   apath->weight = 1;
   switch (dst.len)
@@ -537,7 +543,16 @@ iface_destroy (iface_t *this)
 
 METHOD (kernel_net_t, destroy, void, private_kernel_vpp_net_t *this)
 {
-  this->net_update->cancel (this->net_update);
+  this->mutex->lock (this->mutex);
+  this->stopping = TRUE;
+  this->wake->signal (this->wake);
+  this->mutex->unlock (this->mutex);
+  if (this->net_update)
+    this->net_update->join (this->net_update);
+  if (this->events_on)
+    vac->unregister_event (vac, vl_msg_api_get_msg_index (
+      (u8 *) "sw_interface_event_2d3d95a7"));
+  this->wake->destroy (this->wake);
   this->mutex->destroy (this->mutex);
   this->ifaces->destroy_function (this->ifaces, (void *) iface_destroy);
   free (this);
@@ -546,16 +561,16 @@ METHOD (kernel_net_t, destroy, void, private_kernel_vpp_net_t *this)
 /**
  * Update addresses for an iface entry
  */
-static void
-update_addrs (private_kernel_vpp_net_t *this, iface_t *entry)
+static bool
+update_addrs (iface_t *entry)
 {
   char *out;
   int out_len, i, num;
   vl_api_ip_address_dump_t *mp;
   vl_api_ip_address_details_t *rmp, *tmp;
-  linked_list_t *addrs;
+  linked_list_t *addrs = entry->addrs;
   host_t *host;
-  enumerator_t *enumerator;
+
 
   mp = vl_msg_api_alloc (sizeof (*mp));
   clib_memset (mp, 0, sizeof (*mp));
@@ -567,10 +582,10 @@ update_addrs (private_kernel_vpp_net_t *this, iface_t *entry)
     {
       DBG2 (DBG_NET, "update_addrs : send VL_API_IP_ADDRESS_DUMP ipv4 failed");
       vl_msg_api_free (mp);
-      return;
+      return FALSE;
     }
   num = out_len / sizeof (*rmp);
-  addrs = linked_list_create ();
+
   tmp = (vl_api_ip_address_details_t *) out;
   for (i = 0; i < num; i++)
     {
@@ -587,7 +602,7 @@ update_addrs (private_kernel_vpp_net_t *this, iface_t *entry)
     {
       DBG2 (DBG_NET, "update_addrs : send VL_API_IP_ADDRESS_DUMP ipv6 failed");
       vl_msg_api_free (mp);
-      return;
+      return FALSE;
     }
   num = out_len / sizeof (*rmp);
   tmp = (vl_api_ip_address_details_t *) out;
@@ -602,17 +617,7 @@ update_addrs (private_kernel_vpp_net_t *this, iface_t *entry)
   vl_msg_api_free (mp);
   free (out);
 
-  /* clean-up */
-  enumerator = entry->addrs->create_enumerator (entry->addrs);
-  while (enumerator->enumerate (enumerator, &host))
-    {
-      host->destroy (host);
-    }
-  enumerator->destroy (enumerator);
-  entry->addrs->destroy (entry->addrs);
-  entry->addrs =
-    linked_list_create_from_enumerator (addrs->create_enumerator (addrs));
-  addrs->destroy (addrs);
+  return TRUE;
 }
 
 /**
@@ -629,6 +634,7 @@ event_cb (char *data, int data_len, void *ctx)
 
   event = (void *) data;
   this->mutex->lock (this->mutex);
+  this->generation++;
   enumerator = this->ifaces->create_enumerator (this->ifaces);
   while (enumerator->enumerate (enumerator, &entry))
     {
@@ -668,8 +674,12 @@ net_update_thread_fn (private_kernel_vpp_net_t *this)
       int out_len;
       vl_api_sw_interface_dump_t *mp;
       vl_api_sw_interface_details_t *rmp;
-      enumerator_t *enumerator;
-      iface_t *entry;
+      this->mutex->lock (this->mutex);
+      unsigned int generation = this->generation;
+      bool stopping = this->stopping;
+      this->mutex->unlock (this->mutex);
+      if (stopping)
+        break;
 
       mp = vl_msg_api_alloc (sizeof (*mp));
       memset (mp, 0, sizeof (*mp));
@@ -677,41 +687,36 @@ net_update_thread_fn (private_kernel_vpp_net_t *this)
 	vl_msg_api_get_msg_index ((u8 *) "sw_interface_dump_aa610c27");
       mp->_vl_msg_id = htons (msg_id);
       mp->name_filter_valid = 0;
-      rv = vac->send_dump (vac, (u8 *) mp, sizeof (*mp), &out, &out_len);
+      rv = vac->send_dump (vac, (char *) mp, sizeof (*mp), &out, &out_len);
       if (!rv)
 	{
-	  int i, num;
-	  this->mutex->lock (this->mutex);
-	  enumerator = this->ifaces->create_enumerator (this->ifaces);
-	  num = out_len / sizeof (*rmp);
-	  rmp = (vl_api_sw_interface_details_t *) out;
-	  for (i = 0; i < num; i++)
-	    {
-	      bool exists = FALSE;
-	      if (i)
-		rmp += 1;
-	      while (enumerator->enumerate (enumerator, &entry))
-		{
-		  if (entry->index == ntohl (rmp->sw_if_index))
-		    {
-		      exists = TRUE;
-		      break;
-		    }
-		}
-	      if (!exists)
-		{
-		  INIT (entry, .index = ntohl (rmp->sw_if_index),
-			.up = (rmp->flags & IF_STATUS_API_FLAG_LINK_UP) ?
-				      TRUE :
-				      FALSE,
-			.addrs = linked_list_create (), );
-		  memcpy (entry->if_name, rmp->interface_name, 63);
-		  this->ifaces->insert_last (this->ifaces, entry);
-		}
-	      update_addrs (this, entry);
-	    }
-	  enumerator->destroy (enumerator);
-	  this->mutex->unlock (this->mutex);
+          /* Never wait for the RX thread with the event callback lock held. */
+          bool valid = TRUE;
+          linked_list_t *snapshot = linked_list_create ();
+          rmp = (vl_api_sw_interface_details_t *) out;
+          for (int i = 0; i < out_len / sizeof (*rmp); i++, rmp++)
+            {
+              iface_t *entry;
+              INIT (entry, .index = ntohl (rmp->sw_if_index),
+                    .up = (rmp->flags & IF_STATUS_API_FLAG_LINK_UP) != 0,
+                    .addrs = linked_list_create (), );
+              memcpy (entry->if_name, rmp->interface_name, 63);
+              snapshot->insert_last (snapshot, entry);
+              if (!update_addrs (entry))
+                {
+                  valid = FALSE;
+                  break;
+                }
+            }
+          this->mutex->lock (this->mutex);
+          if (valid && generation == this->generation)
+            {
+              linked_list_t *old = this->ifaces;
+              this->ifaces = snapshot;
+              snapshot = old;
+            }
+          this->mutex->unlock (this->mutex);
+          snapshot->destroy_function (snapshot, (void *) iface_destroy);
 	  free (out);
 	}
       vl_msg_api_free (mp);
@@ -736,7 +741,10 @@ net_update_thread_fn (private_kernel_vpp_net_t *this)
 	    this->events_on = TRUE;
 	}
 
-      sleep (2);
+      this->mutex->lock (this->mutex);
+      if (!this->stopping)
+        this->wake->timed_wait (this->wake, this->mutex, 2000);
+      this->mutex->unlock (this->mutex);
     }
   return NULL;
 }
@@ -763,6 +771,7 @@ kernel_vpp_net_create ()
         .mutex = mutex_create(MUTEX_TYPE_DEFAULT),
         .ifaces = linked_list_create(),
         .events_on = FALSE,
+        .wake = condvar_create(CONDVAR_TYPE_DEFAULT),
     );
 
   this->net_update =

@@ -322,40 +322,17 @@ ipsec_esp_packet_process (vlib_main_t *vm, ipsec_main_t *im, ip4_header_t *ip0, 
   u32 da = ip0->dst_address.as_u32;
   u32 sa = ip0->src_address.as_u32;
   u32 pi0 = ~0;
-  u32 spi = clib_net_to_host_u32 (esp0->spi);
-  u8 has_space0;
   ipsec_policy_t *policies[1];
   ipsec_fp_5tuple_t tuples[1];
-
-  has_space0 = vlib_buffer_has_space (b[0], (clib_address_t) (esp0 + 1) - (clib_address_t) ip0);
-
-  /* RFC5996 Section 2.23: "To tunnel IKE packets over UDP port 4500, the IKE
-   * header has four octets of zero prepended and the result immediately
-   * follows the UDP header. To tunnel ESP packets over UDP port 4500, the ESP
-   * header immediately follows the UDP header. Since the first four octets of
-   * the ESP header contain the SPI, and the SPI cannot validly be zero, it is
-   * always possible to distinguish ESP and IKE messages."
-   */
-
-  /* RFC3948 Section 2.1 UDP-Encapsulated ESP Header Format:
-   * "The UDP header is a standard [RFC0768] header, where
-   * - the Source Port and Destination Port MUST be the same as that used
-   *   by IKE traffic,
-   * - the IPv4 UDP Checksum SHOULD be transmitted as a zero value, and
-   * - receivers MUST NOT depend on the UDP checksum being a zero value.
-   * The SPI field in the ESP header MUST NOT be a zero value."
-   */
-
-  /*
-   * UDP-IKEv2: UDP protocol, checksum != 0, SPI == 0 and port 500/4500
-   * UDP-ESP:   UDP protocol, checksum == 0, SPI != 0 and port 4500
-   */
-  if (((is_udp && (udp0->checksum == 0)) || !is_udp) && (spi == 0))
+  bool has_space0 = vlib_buffer_has_space (b[0], (clib_address_t) (esp0 + 1) -
+						   (clib_address_t) ip0);
+  /* UDP/500 carries an IKE SPI, whose high word may equal a live ESP
+   * SPI. Only UDP/4500 multiplexes ESP with marker-prefixed IKE. Keep
+   * checking BYPASS and DISCARD for IKE, independent of UDP checksum. */
+  bool ike = is_udp && udp0->dst_port == clib_host_to_net_u16 (500);
+  u32 spi = !ike && has_space0 ? clib_net_to_host_u32 (esp0->spi) : 0;
+  if (!is_udp && spi == 0)
     {
-      /* RFC4303 Section 2.1: "The SPI value of zero (0 is reserved for
-       * local, implementation-specific use and MUST NOT be sent on the
-       * wire."
-       */
       counters->unprocessed += 1;
       next[0] = IPSEC_INPUT_NEXT_DROP;
       return;
@@ -367,14 +344,12 @@ ipsec_esp_packet_process (vlib_main_t *vm, ipsec_main_t *im, ip4_header_t *ip0, 
       bool is_protect = (policy_type == IPSEC_SPD_POLICY_IP4_INBOUND_PROTECT);
       bool is_discard = (policy_type == IPSEC_SPD_POLICY_IP4_INBOUND_DISCARD);
 
+      if (is_protect && !spi)
+	continue;
       if (im->fp_spd_ipv4_in_is_enabled &&
 	  PREDICT_TRUE (INDEX_INVALID != spd0->fp_spd.ip4_in_lookup_hash_idx))
       {
-	if (is_protect)
-	  ipsec_fp_in_5tuple_from_ip4_range (&tuples[0], sa, da, spi, policy_type);
-	else
-	  tuples->action = policy_type;
-
+	ipsec_fp_in_5tuple_from_ip4_range (&tuples[0], sa, da, spi, policy_type);
 	ipsec_fp_in_policy_match_n (&spd0->fp_spd, 0, tuples, policies, 1);
 	p0 = policies[0];
       }

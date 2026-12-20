@@ -638,7 +638,9 @@ ipsec_fp_ip4_add_policy (ipsec_main_t *im, ipsec_spd_fp_t *fp_spd,
   ipsec_fp_ip4_get_policy_mask (policy, &mask, inbound);
   pool_get (im->policies, vp);
   policy_index = vp - im->policies;
-  vlib_validate_combined_counter (&ipsec_spd_policy_counters, policy_index);
+  if (!ipsec_spd_policy_counters.counters ||
+      policy_index >= vec_len (ipsec_spd_policy_counters.counters[0]))
+    vlib_validate_combined_counter (&ipsec_spd_policy_counters, policy_index | 63);
   vlib_zero_combined_counter (&ipsec_spd_policy_counters, policy_index);
   *stat_index = policy_index;
   mask_index = find_mask_type_index (im, &mask);
@@ -745,7 +747,9 @@ ipsec_fp_ip6_add_policy (ipsec_main_t *im, ipsec_spd_fp_t *fp_spd,
   ipsec_fp_ip6_get_policy_mask (policy, &mask, inbound);
   pool_get (im->policies, vp);
   policy_index = vp - im->policies;
-  vlib_validate_combined_counter (&ipsec_spd_policy_counters, policy_index);
+  if (!ipsec_spd_policy_counters.counters ||
+      policy_index >= vec_len (ipsec_spd_policy_counters.counters[0]))
+    vlib_validate_combined_counter (&ipsec_spd_policy_counters, policy_index | 63);
   vlib_zero_combined_counter (&ipsec_spd_policy_counters, policy_index);
   *stat_index = policy_index;
   mask_index = find_mask_type_index (im, &mask);

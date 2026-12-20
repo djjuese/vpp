@@ -502,6 +502,66 @@ VLIB_CLI_COMMAND (show_ipsec_command, static) = {
   .handler = show_ipsec_command_fn,
 };
 
+/* Avoid formatting all keys, selectors and counters when checking a
+ * large installation. Only count protect policies referencing a live
+ * async ESP SA in the correct direction, once per SA. */
+static clib_error_t *
+show_ipsec_installation_fn (vlib_main_t *vm, cli_ctx_t *ctx)
+{
+  ipsec_main_t *im = &ipsec_main;
+  ipsec_policy_t *p;
+  ipsec_sa_t *sa;
+  uword *seen = 0;
+  u32 in = 0, out = 0, protected_in = 0, protected_out = 0;
+  u32 sm4 = 0, protect = 0;
+  pool_foreach (sa, im->sa_pool)
+    {
+      if (sa->protocol == IPSEC_PROTOCOL_ESP && ipsec_sa_is_set_IS_ASYNC (sa))
+	{
+	  sm4 += sa->crypto_alg == IPSEC_CRYPTO_ALG_SM4_GCM_128;
+	  if (ipsec_sa_is_set_IS_INBOUND (sa))
+	    in++;
+	  else
+	    out++;
+	}
+    }
+  pool_foreach (p, im->policies)
+    {
+      if (p->policy != IPSEC_POLICY_ACTION_PROTECT)
+	continue;
+      protect++;
+      if (pool_is_free_index (im->sa_pool, p->sa_index) ||
+	  clib_bitmap_get (seen, p->sa_index))
+	continue;
+      sa = pool_elt_at_index (im->sa_pool, p->sa_index);
+      if (sa->protocol != IPSEC_PROTOCOL_ESP || !ipsec_sa_is_set_IS_ASYNC (sa) ||
+	  sa->id != p->sa_id)
+	continue;
+      if (ipsec_sa_is_set_IS_INBOUND (sa) &&
+	  (p->type == IPSEC_SPD_POLICY_IP4_INBOUND_PROTECT ||
+	   p->type == IPSEC_SPD_POLICY_IP6_INBOUND_PROTECT))
+	protected_in++;
+      else if (!ipsec_sa_is_set_IS_INBOUND (sa) &&
+	       (p->type == IPSEC_SPD_POLICY_IP4_OUTBOUND || p->type == IPSEC_SPD_POLICY_IP6_OUTBOUND))
+	protected_out++;
+      else
+	continue;
+      seen = clib_bitmap_set (seen, p->sa_index, 1);
+    }
+  clib_bitmap_free (seen);
+  vlib_cli_output (vm, "async_esp_in=%u async_esp_out=%u protected_in=%u protected_out=%u "
+		   "sm4_gcm=%u protect=%u total_sa=%u",
+		   in, out, protected_in, protected_out, sm4, protect,
+		   (u32) pool_elts (im->sa_pool));
+  return 0;
+}
+
+VLIB_CLI_COMMAND (show_ipsec_installation_command, static) = {
+  .path = "show ipsec installation",
+  .short_help = "Count async ESP SAs and their PROTECT policy coverage",
+  .handler = show_ipsec_installation_fn,
+};
+
 static clib_error_t *
 show_ipsec_sa_command_fn (vlib_main_t *vm, cli_ctx_t *ctx)
 {

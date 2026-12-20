@@ -96,6 +96,9 @@ struct vac_t
    */
   status_t (*register_event) (vac_t *this, char *in, int in_len, event_cb_t cb,
 			      uint16_t event_id, void *ctx);
+
+  /** Detach the local callback before its context is freed. */
+  void (*unregister_event) (vac_t *this, uint16_t event_id);
 };
 
 extern vac_t *vac;
