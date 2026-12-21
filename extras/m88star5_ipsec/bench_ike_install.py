@@ -382,6 +382,12 @@ def measure(a):
             if phase=='verify':
                 for side,report in enumerate(reports):
                     valid &= verify_exchanges(report, side, a.shards, a.total//a.shards)
+                # Hold the verified SAs outside the timed installation interval.
+                if valid and a.hold_after_install:
+                    print(json.dumps(dict(event="holding", total=a.total, elapsed=elapsed,
+                                          shards=[e["ike"] for e in endpoints],
+                                          installed=[e["installed"] for e in endpoints])), flush=True)
+                    time.sleep(a.hold_after_install)
         for r in reports:
             valid &= verify_shutdown(r, a.shards, a.total//a.shards)
         print(json.dumps(result(a,valid,elapsed)))
@@ -406,6 +412,8 @@ if __name__ == '__main__':
     parser.add_argument('--initiator-spin', type=int)
     parser.add_argument('--initiator-poll', type=int)
     parser.add_argument('--timeout', type=int, default=120)
+    parser.add_argument('--hold-after-install', type=int, default=0, choices=range(0, 31),
+                        help='Keep verified SAs online for N seconds before shutdown, excluded from CPS')
     parser.add_argument('--serial', action='store_true')
     parser.add_argument('--shared', action='store_true')
     parser.add_argument('--gm', action='store_true')
